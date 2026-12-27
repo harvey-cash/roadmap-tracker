@@ -222,6 +222,21 @@ button {
 #tracker .links g.low {
   opacity: 0.24;
 }
+#tracker .wave-divider {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 16px 0 0;
+  color: var(--quiet);
+  font-size: 12px;
+  font-weight: 600;
+}
+#tracker .wave-divider::after {
+  content: '';
+  flex: 1;
+  border-top: 1px solid var(--fine);
+}
 #tracker .r {
   position: relative;
   display: grid;
@@ -229,11 +244,6 @@ button {
   align-items: center;
   padding-block: 13px;
   min-width: 0;
-}
-#tracker .r:first-child {
-  padding-block: 9px 12px;
-  border-bottom: 1px solid var(--guide);
-  margin-bottom: 1px;
 }
 #tracker .r:last-child {
   padding-bottom: 7px;
@@ -511,9 +521,6 @@ button {
   }
   #tracker .node {
     min-height: 55px;
-  }
-  #tracker .r:first-child .wave {
-    font-size: 10px;
   }
 }
 @media (pointer: coarse) {

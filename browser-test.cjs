@@ -95,6 +95,72 @@ test('wave headings reflect GitHub issue closure after a refresh', async (t) => 
   assert.equal(await page.locator('[data-issue="1"][data-s="done"]').count(), 1);
 });
 
+test('wave dividers follow the first incomplete wave and preserve card and connector order', async (t) => {
+  const dir = await fs.mkdtemp(join(tmpdir(), 'roadmap-browser-wave-dividers-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  let closed = new Set([1, 3]);
+  const server = service({
+    roadmaps: ['https://github.com/example/demo/issues/285'],
+    cacheDir: dir,
+    refreshInterval: 1000,
+    read: async ({ number, path }) => ({
+      number,
+      path,
+      title: 'Fixture roadmap',
+      issues: [
+        ...[1, 2, 3, 4].map((id) => makeIssue(id, id > 1 ? [id - 1] : [], {
+          closed: closed.has(id),
+          status: closed.has(id) ? 'done' : 'todo',
+        })),
+        makeIssue(5, [6]),
+        makeIssue(6, [5]),
+      ],
+      external: [],
+    }),
+  });
+  await new Promise((resolve) => server.listen(0, 'localhost', resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1280, height: 850 } });
+  await page.clock.install();
+  await page.goto('http://localhost:' + server.address().port);
+
+  const dividers = page.getByRole('heading', { name: /^(Past waves|Current wave|Future waves)$/ });
+  const starts = () => dividers.evaluateAll((nodes) => nodes.map((node) => node.nextElementSibling.dataset.wave));
+  const connectors = page.locator('.links g[data-from][data-to]');
+  const refresh = async (completed) => {
+    closed = new Set(completed);
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+    await page.clock.fastForward(60000);
+  };
+
+  await expect(dividers).toHaveText(['Past waves', 'Current wave', 'Future waves']);
+  assert.deepEqual(await starts(), ['1', '2', '3']);
+  await expect(page.getByRole('heading', { name: 'Wave 03 Completed', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Held', exact: true })).toBeVisible();
+  assert.deepEqual(await page.locator('#plot .node').evaluateAll((nodes) => nodes.map((node) => node.dataset.issue)),
+    ['1', '2', '3', '4', '5', '6']);
+  assert.deepEqual(await connectors.evaluateAll((nodes) => nodes.map((node) => [node.dataset.from, node.dataset.to])),
+    [['1', '2'], ['2', '3'], ['3', '4']]);
+
+  await page.setViewportSize({ width: 375, height: 812 });
+  for (const divider of await dividers.all()) await expect(divider).toBeVisible();
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
+
+  await refresh([1, 2, 3]);
+  await expect(dividers).toHaveText(['Past waves', 'Current wave']);
+  assert.deepEqual(await starts(), ['1', '4']);
+
+  await refresh([1, 2, 3, 4]);
+  await expect(dividers).toHaveText(['Past waves']);
+  assert.deepEqual(await starts(), ['1']);
+
+  await refresh([]);
+  await expect(dividers).toHaveText(['Current wave', 'Future waves']);
+  assert.deepEqual(await starts(), ['1', '2']);
+});
+
 test('ready and in-progress cards reflect status changes after refresh', async (t) => {
   const dir = await fs.mkdtemp(join(tmpdir(), 'roadmap-browser-ready-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
