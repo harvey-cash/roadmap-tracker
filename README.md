@@ -77,4 +77,28 @@ corepack pnpm test
 The tests use fixtures for GitHub responses and Chromium for the interactive
 board. The application has no npm runtime dependencies.
 
+## Use the issue-to-PR skills
+
+The workflow skills live in [`.agents/skills/`](.agents/skills). To use them in
+another project, copy the four directories `orchestrate`,
+`implement-autonomously`, `create-pr`, and `review` together into that project's
+`.agents/skills/`, including their reference files.
+
+Start Codex from the target checkout or task worktree with subagents, Git,
+and GitHub CLI access. Use an authorized identity for issue labels, branch
+pushes, and PR updates. Invoke `$orchestrate` with an approved issue URL.
+
+```text
+$orchestrate Deliver the approved issue https://github.com/OWNER/REPO/issues/123 through a verified PR for human merge.
+```
+
+Use the actual issue URL and include the existing task worktree and branch if
+provided. When passing the prompt to `codex exec`, use single quotes to
+preserve `$orchestrate`.
+
+The [orchestrate skill](.agents/skills/orchestrate/SKILL.md) uses the target
+project's guidance and checks. It delegates implementation, independent
+review, and verification, opens or updates a draft PR, and leaves merge to
+the human.
+
 [MIT license](LICENSE)
