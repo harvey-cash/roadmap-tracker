@@ -5,6 +5,7 @@ const { createHash } = require('node:crypto');
 const github = require('./github.cjs');
 const { loadRegistrations, loadRoadmaps, parseIssueUrl, parseRepositoryUrl } = require('./roadmaps.cjs');
 const { openSettings } = require('./settings.cjs');
+const { openCodexLauncher, readLauncherConfig } = require('./codex-launcher.cjs');
 const { definitions, isSettingValue, maxIssuesPerWave } = require('./settings.mjs');
 const { schedule } = require('./waves.mjs');
 const { authConfig, createGitHubAuth } = require('./github-auth.cjs');
@@ -85,6 +86,8 @@ function service({
   read = github.read,
   lookupIssue = github.lookupIssue,
   listRepositoryIssues = github.listRepositoryIssues,
+  codex,
+  codexRuntime,
   allowedRepositories = [],
   cacheDir = process.env.TRACKER_CACHE || resolve(__dirname, 'roadmap-cache'),
   refreshInterval = refreshMs,
@@ -102,6 +105,7 @@ function service({
     repo?.visibility === 'PUBLIC' || allowed.has(repo?.nameWithOwner?.toLowerCase());
   const canShareRequestedRepository = (repo, requested) =>
     repo?.nameWithOwner?.toLowerCase() === requested.repository && canShare(repo);
+  const launcher = openCodexLauncher(codex, { lookupIssue, cacheDir, ...codexRuntime });
   const registryFile = join(cacheDir, 'roadmaps.json');
   const registrations = loadRegistrations(registryFile);
   const settings = openSettings(join(cacheDir, 'settings.json'));
@@ -214,6 +218,28 @@ function service({
       active--;
     }
     return [404, { error: 'Repository unavailable. Check the URL and ask your operator to verify repository access for the tracker and its GitHub account.' }];
+  }
+
+  async function codexResponse(req, pathname) {
+    if (!launcher) return [404, { error: 'Codex launching is disabled.' }];
+    if (req.headers['sec-fetch-site'] === 'cross-site' ||
+        !launcher.authorize(req.headers.authorization))
+      return [403, { error: 'Codex launching requires operator authorization.' }];
+    if (req.method === 'GET' && pathname.startsWith('/codex-runs/')) {
+      const run = launcher.get(pathname.slice('/codex-runs/'.length));
+      return run ? [200, run] : [404, { error: 'Codex run unavailable.' }];
+    }
+    if (req.method !== 'POST' || pathname !== '/codex-runs')
+      return [405, { error: 'Unsupported Codex launcher request.' }];
+    if (!sameOrigin(req)) return [403, { error: 'Send Codex starts from the tracker origin.' }];
+    if (req.headers['content-type'] !== 'application/json')
+      return [415, { error: 'Send the issue URL as JSON.' }];
+    const [status, data] = await readJson(req);
+    if (status === 413) return [413, { error: 'The Codex submission is too long.' }];
+    const issue = data && typeof data.issue === 'string' && Object.keys(data).length === 1 &&
+      parseIssueUrl(data.issue.trim());
+    if (!issue) return [400, { error: 'Send a GitHub issue URL.' }];
+    return launcher.start(issue, canShareRequestedRepository);
   }
 
   const roadmapSettings = (url) => ({
@@ -383,6 +409,11 @@ function service({
         res.writeHead(404);
         return res.end();
       }
+      if (url.pathname === '/codex-runs' || url.pathname.startsWith('/codex-runs/')) {
+        const [status, body] = await codexResponse(req, url.pathname);
+        res.writeHead(status, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify(body));
+      }
       if (req.method === 'POST' && url.pathname === '/roadmaps') {
         const [status, body] = await registrationResponse(req);
         res.writeHead(status, { 'Content-Type': 'application/json' });
@@ -476,6 +507,7 @@ if (require.main === module) {
   service({
     roadmaps: (process.env.TRACKER_ROADMAPS || '').trim().split(/\s+/).filter(Boolean),
     allowedRepositories: (process.env.TRACKER_ALLOWED_REPOSITORIES || '').trim().split(/\s+/).filter(Boolean),
+    codex: readLauncherConfig(),
     host: process.env.TRACKER_HOST,
     githubAuth: config ? createGitHubAuth(config) : undefined,
   }).listen(port, 'localhost');

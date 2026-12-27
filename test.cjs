@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
 const { test } = require('node:test');
 const fs = require('node:fs/promises');
 const { tmpdir } = require('node:os');
@@ -59,6 +60,159 @@ async function waitForSnapshot(origin, number, predicate) {
   }
   throw Error('Snapshot did not settle');
 }
+
+test('Codex starts require authorized issue identity and converge on one active run', async (t) => {
+  const dir = await fs.mkdtemp(join(tmpdir(), 'tracker-codex-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const token = 'local-fixture-' + 'x'.repeat(32);
+  t.mock.property(process, 'env', { ...process.env, TRACKER_TEST_PRIVATE_SETTING: 'test-only-secret' });
+  const children = [];
+  const commands = [];
+  let lookupCount = 0;
+  const entered = Promise.withResolvers();
+  const unblock = Promise.withResolvers();
+  const options = {
+    cacheDir: dir,
+    codex: {
+      token, executable: process.execPath,
+      repositories: { 'example/demo': { checkout: dir, base: 'main' } },
+    },
+    lookupIssue: async ({ repository, number }) => {
+      if (++lookupCount === 1) {
+        entered.resolve();
+        await unblock.promise;
+      }
+      return {
+        nameWithOwner: number === 12 ? 'example/elsewhere' : repository, visibility: 'PUBLIC',
+        issueOrPullRequest: {
+          __typename: number === 13 ? 'PullRequest' : 'Issue',
+          number, state: number === 14 ? 'CLOSED' : 'OPEN',
+        },
+      };
+    },
+    codexRuntime: {
+      git: async (cwd, args) => {
+        assert.equal(cwd, await fs.realpath(dir));
+        commands.push(args);
+        switch (args[0]) {
+          case 'remote': return 'git@github.com:example/demo.git';
+          case 'ls-tree': return '100644 blob fixture';
+          case 'rev-parse': return args[1] === '--show-toplevel' ? cwd : 'a'.repeat(40);
+          case 'worktree':
+            if (args[2].startsWith('codex/issue-15-')) throw Error('fixture');
+        }
+        return '';
+      },
+      startProcess: (command, args, spawnOptions) => {
+        assert.equal(command, process.execPath);
+        assert.equal(spawnOptions.stdio, 'ignore');
+        assert.equal(spawnOptions.env.TRACKER_CODEX_TOKEN, undefined);
+        assert.equal(spawnOptions.env.TRACKER_TEST_PRIVATE_SETTING, undefined);
+        const [mode, approval, cd, worktree, prompt] = args;
+        assert.deepEqual([mode, approval, cd], ['exec', '--approve-for-me', '--cd']);
+        assert.equal(worktree, spawnOptions.cwd);
+        assert.match(prompt, /Use \$orchestrate to deliver the operator-approved GitHub issue https:\/\/github\.com\/example\/demo\/issues\/11\./);
+        assert.match(prompt, /targeting main\./);
+        const child = new EventEmitter();
+        children.push(child);
+        queueMicrotask(() => {
+          if (children.length === 2) child.emit('error', Error('fixture'));
+          else child.emit('spawn');
+        });
+        return child;
+      },
+    },
+  };
+  const origin = await start(t, options);
+  const headers = { Origin: origin, Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' };
+  const submit = (issue, overrides = {}, extra = {}) => fetch(origin + '/codex-runs', {
+    method: 'POST', headers: { ...headers, ...overrides }, body: JSON.stringify({ issue, ...extra }),
+  });
+  const status = (id) => fetch(origin + '/codex-runs/' + id, { headers });
+  const issue = 'https://github.com/example/demo/issues/11';
+  assert.equal((await submit(issue, { Authorization: '' })).status, 403);
+  assert.equal((await submit(issue, { Origin: 'https://example.net' })).status, 403);
+  assert.equal((await submit(issue, { 'Sec-Fetch-Site': 'cross-site' })).status, 403);
+  assert.equal((await submit(issue, {}, { checkout: '/tmp/elsewhere' })).status, 400);
+  assert.equal((await submit('https://github.com/example/missing/issues/11')).status, 404);
+  assert.equal(lookupCount, 0);
+  assert.deepEqual(commands, []);
+
+  const firstRequest = submit(issue);
+  await entered.promise;
+  const duplicate = await submit('https://github.com/EXAMPLE/DEMO/issues/11/');
+  assert.equal(duplicate.status, 200);
+  const starting = await duplicate.json();
+  assert.equal(starting.status, 'starting');
+  unblock.resolve();
+  const first = await firstRequest;
+  assert.equal(first.status, 202);
+  const running = await first.json();
+  assert.equal(running.id, starting.id);
+  assert.deepEqual(Object.keys(running), ['id', 'issue', 'status']);
+  assert.equal(running.status, 'running');
+  assert.equal(lookupCount, 1);
+  assert.equal(children.length, 1);
+  assert.deepEqual(commands.find(([verb]) => verb === 'fetch'), [
+    'fetch', '--no-tags', 'origin', 'refs/heads/main:refs/remotes/origin/main',
+  ]);
+  assert.deepEqual(commands.find(([verb]) => verb === 'worktree'), [
+    'worktree', 'add', '-b', 'codex/issue-11-' + running.id, '--',
+    join(dir, 'codex-worktrees', running.id), 'a'.repeat(40),
+  ]);
+  assert.equal((await fetch(origin + '/codex-runs/' + running.id)).status, 403);
+  children[0].emit('close', 0);
+  assert.equal((await (await status(running.id)).json()).status, 'completed');
+
+  const issueUrl = (number) => issue.replace(/11$/, String(number));
+  assert.equal((await submit(issueUrl(12))).status, 404);
+  assert.equal((await submit(issueUrl(13))).status, 404);
+  assert.equal((await submit(issueUrl(14))).status, 409);
+  assert.equal((await submit(issueUrl(15))).status, 503);
+  assert.equal(children.length, 1);
+
+  const failed = await submit(issue);
+  assert.equal(failed.status, 503);
+  const { id: failedId } = await failed.json();
+  assert.equal((await (await status(failedId)).json()).status, 'failed');
+  const retry = await submit(issue);
+  assert.equal(retry.status, 202);
+  const restarted = await retry.json();
+  assert.notEqual(restarted.id, failedId);
+  children[1].emit('close', -2);
+  assert.equal((await (await submit(issue)).json()).id, restarted.id);
+  assert.equal(children.length, 3);
+  children[2].emit('close', 1);
+  assert.equal((await (await status(restarted.id)).json()).status, 'failed');
+});
+
+test('Codex endpoints are disabled by default and report a missing executable before Git work', async (t) => {
+  const dir = await fs.mkdtemp(join(tmpdir(), 'tracker-codex-disabled-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const disabled = await start(t, { cacheDir: dir });
+  assert.equal((await fetch(disabled + '/codex-runs', { method: 'POST' })).status, 404);
+  const token = 'y'.repeat(32);
+  const origin = await start(t, {
+    cacheDir: dir,
+    codex: {
+      token, executable: join(dir, 'missing-codex'),
+      repositories: { 'example/demo': { checkout: dir, base: 'main' } },
+    },
+    lookupIssue: async () => ({
+      nameWithOwner: 'example/demo', visibility: 'PUBLIC',
+      issueOrPullRequest: { __typename: 'Issue', number: 11, state: 'OPEN' },
+    }),
+    codexRuntime: { git: () => assert.fail('Git must not run without an executable') },
+  });
+  const response = await fetch(origin + '/codex-runs', {
+    method: 'POST',
+    headers: { Origin: origin, Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ issue: 'https://github.com/example/demo/issues/11' }),
+  });
+  assert.equal(response.status, 503);
+  assert.match((await response.json()).error, /Could not start Codex/);
+  assert.deepEqual(await fs.readdir(dir), []);
+});
 
 test('given adversarial issue parameters, when parsed, then only bounded canonical IDs pass', () => {
   assert.equal(parseIssueUrl('https://github.com/Example/Demo/issues/2147483647').repository, 'example/demo');
