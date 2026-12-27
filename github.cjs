@@ -119,7 +119,7 @@ function repositoryField({ owner, name }) {
 async function lookupIssue(roadmap, graphql = request) {
   const { repository } = await graphql(
     '{' + repositoryField(roadmap) + '{' + repositoryFields +
-      ' issueOrPullRequest(number:' + roadmap.number + '){__typename}}}',
+      ' issueOrPullRequest(number:' + roadmap.number + '){__typename ... on Issue{number state}}}}',
     AbortSignal.timeout(10000),
   );
   return repository;

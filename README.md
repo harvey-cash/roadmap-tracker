@@ -114,4 +114,46 @@ project's guidance and checks. It delegates implementation, independent
 review, and verification, opens or updates a draft PR, and leaves merge to
 the human.
 
+## Start an Orchestrate run from the server
+
+The Codex launcher is disabled by default. To enable it, set
+`TRACKER_CODEX_TOKEN` to a randomly generated operator token (for example,
+`openssl rand -hex 32`) and set `TRACKER_CODEX_REPOSITORIES` to a JSON object
+with the trusted GitHub repository, local checkout, and target branch:
+
+```json
+{"owner/repo":{"checkout":"/path/to/repo","base":"main"}}
+```
+
+Keep the token in the service's private environment file and share it only
+with operators authorized to start work. The checkout's fetch and push
+`origin` must both identify that GitHub repository, and the target branch
+must contain `.agents/skills/orchestrate/SKILL.md`. Configure Codex and GitHub
+CLI for the service account before enabling the launcher. Use a GitHub
+identity that can publish task branches and PRs, and keep the target branch
+protected from that identity. Set `TRACKER_CODEX` if the Codex executable is
+not on the service's PATH. The launcher runs `codex exec --approve-for-me`
+so Codex uses workspace-write and reviews requests that need broader access.
+The configured account and project must allow the tools Orchestrate needs.
+
+Send a same-origin request with the operator token in an Authorization
+header:
+
+```sh
+origin=https://tracker.example
+curl --fail-with-body "$origin/codex-runs" \
+  -H "Origin: $origin" \
+  -H "Authorization: Bearer $TRACKER_CODEX_TOKEN" \
+  -H 'Content-Type: application/json' \
+  --data '{"issue":"https://github.com/owner/repo/issues/123"}'
+```
+
+A start returns the run ID, issue URL, and status. A second request for an
+active issue returns the existing run. Use `GET /codex-runs/<id>` with the
+same Authorization header to check its status. A `completed` status means
+Codex exited successfully. Review the run and any resulting PR before merging.
+Run statuses are kept for the lifetime of the tracker process. Task worktrees
+and branches are retained under the configured checkout and
+`TRACKER_CACHE/codex-worktrees/` for inspection and cleanup after work ends.
+
 [MIT license](LICENSE)
