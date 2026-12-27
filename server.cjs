@@ -357,7 +357,11 @@ function service({
       if (state.snapshot && state.snapshot.at === state.history?.at && state.history.limit !== limit)
         previous = waveHistory(JSON.parse(state.snapshot.body), limit, previous);
       const waves = waveHistory(data, limit, previous);
-      const body = JSON.stringify({ ...data, waveHistory: waves });
+      let body = JSON.stringify({ ...data, waveHistory: waves });
+      if (Buffer.byteLength(body) > maxBytes && data.releaseAttributions) {
+        const { releaseAttributions, ...core } = data;
+        body = JSON.stringify({ ...core, waveHistory: waves });
+      }
       if (Buffer.byteLength(body) > maxBytes) throw Error('Roadmap exceeds tracker snapshot limit');
       const at = new Date().toISOString();
       state.history = { at, limit, waves };

@@ -42,6 +42,17 @@ and allows two concurrent GitHub reads. Each read has a 40-second deadline and
 a limit of 200 children, 2,000 dependency edges and 50 GitHub calls. It retains
 the last complete snapshot when GitHub is unavailable.
 
+Snapshot data includes `releaseAttributions`, keyed by issue ID. Each entry
+lists its linked pull requests by repository and number. The state is
+`unmerged`, `unreleased`, `unknown`, or `released`. A released entry includes
+the release repository, exact tag, publication time, and URL. The tracker
+uses the first published SemVer release whose tag contains the merge commit
+reported by GitHub. If an earlier candidate cannot be checked, the state
+stays unknown. Release reads have their own seven-second and 20-call limits
+within the board refresh budget. The tracker caches release catalogs and
+commit comparisons in memory. Older snapshots and snapshots where release
+data would exceed the size limit omit this field.
+
 ## Run on a server
 
 Run `node server.cjs` under a service account and expose its loopback listener
