@@ -517,7 +517,8 @@ button {
   font-size: 18px;
 }
 
-#roadmap-url {
+#roadmap-url,
+#repository-url {
   display: block;
   width: 100%;
   margin-top: 4px;
@@ -525,19 +526,45 @@ button {
   font: inherit;
 }
 
-#roadmap-error {
+#roadmap-error,
+#repository-error {
   margin: 0;
 }
 
-#roadmap-error:not(:empty) {
+#roadmap-error:not(:empty),
+#repository-error:not(:empty) {
   margin-top: 8px;
 }
 
 .roadmap-actions {
   display: flex;
   justify-content: flex-end;
+  flex-wrap: wrap;
   gap: 8px;
   margin-top: 1rem;
+}
+
+#repository-status:empty,
+#repository-issues:empty {
+  display: none;
+}
+
+#repository-issues {
+  max-height: 40vh;
+  overflow: auto;
+  list-style: none;
+  padding: 0;
+}
+
+#repository-issues li + li {
+  margin-top: 4px;
+}
+
+#repository-issues button {
+  width: 100%;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 #settings-dialog fieldset {

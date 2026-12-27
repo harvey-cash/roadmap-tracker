@@ -559,43 +559,168 @@ const input = document.getElementById('roadmap-url');
 const error = document.getElementById('roadmap-error');
 const saveRoadmap = document.getElementById('save-roadmap');
 const cancelRoadmap = document.getElementById('cancel-roadmap');
+const browseRoadmap = document.getElementById('browse-roadmap');
+const repositoryBrowser = document.getElementById('repository-browser');
+const repositoryForm = document.getElementById('repository-form');
+const repositoryInput = document.getElementById('repository-url');
+const repositoryStatus = document.getElementById('repository-status');
+const repositoryError = document.getElementById('repository-error');
+const repositoryIssues = document.getElementById('repository-issues');
+const browseRepository = document.getElementById('browse-repository');
+const moreIssues = document.getElementById('more-repository-issues');
+const backToIssue = document.getElementById('back-to-issue');
+const cancelRepository = document.getElementById('cancel-repository');
+let addingRoadmap = false;
+let repositoryRequest;
+let browsedRepository;
+let nextIssues;
 
-document.getElementById('add-roadmap').addEventListener('click', () => dialog.showModal());
-cancelRoadmap.addEventListener('click', () => dialog.close());
-dialog.addEventListener('cancel', (event) => {
-  if (saveRoadmap.disabled) event.preventDefault();
-});
-dialog.addEventListener('close', () => {
-  form.reset();
-  error.textContent = '';
-});
-form.addEventListener('submit', async (event) => {
-  event.preventDefault();
-  if (saveRoadmap.disabled) return;
-  saveRoadmap.disabled = cancelRoadmap.disabled = true;
-  input.readOnly = true;
-  saveRoadmap.textContent = 'Checking GitHub…';
-  error.textContent = '';
+async function addRoadmap(url) {
+  addingRoadmap = true;
   try {
     const response = await fetch('/roadmaps', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ url: input.value }),
+      body: JSON.stringify({ url }),
       signal: AbortSignal.timeout(15000),
     });
     const data = await response.json();
     if (response.ok && data.url) {
       location.assign(boardUrl(data.url));
-      return;
+      return '';
     }
-    error.textContent = data.error || 'The tracker is unavailable. Try again in a moment.';
+    return data.error || 'The tracker is unavailable. Try again in a moment.';
   } catch {
-    error.textContent = 'Could not reach the tracker. Try again in a moment.';
+    return 'Could not reach the tracker. Try again in a moment.';
   }
-  saveRoadmap.disabled = cancelRoadmap.disabled = false;
+}
+
+function clearRepositoryResults() {
+  repositoryRequest?.abort();
+  repositoryRequest = null;
+  browsedRepository = nextIssues = null;
+  browseRepository.disabled = moreIssues.disabled = false;
+  repositoryIssues.replaceChildren();
+  moreIssues.hidden = true;
+  repositoryStatus.textContent = repositoryError.textContent = '';
+}
+
+function resetRepositoryBrowser() {
+  clearRepositoryResults();
+  repositoryForm.reset();
+  repositoryBrowser.hidden = true;
+  form.hidden = false;
+}
+
+document.getElementById('add-roadmap').addEventListener('click', () => dialog.showModal());
+cancelRoadmap.addEventListener('click', () => dialog.close());
+cancelRepository.addEventListener('click', () => dialog.close());
+dialog.addEventListener('cancel', (event) => {
+  if (addingRoadmap) event.preventDefault();
+});
+dialog.addEventListener('close', () => {
+  form.reset();
+  error.textContent = '';
+  resetRepositoryBrowser();
+});
+form.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (addingRoadmap) return;
+  saveRoadmap.disabled = cancelRoadmap.disabled = browseRoadmap.disabled = true;
+  input.readOnly = true;
+  saveRoadmap.textContent = 'Checking GitHub…';
+  error.textContent = '';
+  const failure = await addRoadmap(input.value);
+  if (!failure) return;
+  error.textContent = failure;
+  addingRoadmap = false;
+  saveRoadmap.disabled = cancelRoadmap.disabled = browseRoadmap.disabled = false;
   input.readOnly = false;
   saveRoadmap.textContent = 'Add roadmap';
   input.focus();
+});
+
+browseRoadmap.addEventListener('click', () => {
+  form.hidden = true;
+  repositoryBrowser.hidden = false;
+  repositoryInput.focus();
+});
+backToIssue.addEventListener('click', () => {
+  resetRepositoryBrowser();
+  input.focus();
+});
+
+async function selectRepositoryIssue(issue, button) {
+  if (addingRoadmap) return;
+  // Adding and browsing are separate actions. Keep the selected issue stable during registration.
+  repositoryRequest?.abort();
+  repositoryRequest = null;
+  const buttons = [...repositoryBrowser.querySelectorAll('button')].filter((item) => !item.disabled);
+  for (const item of buttons) item.disabled = true;
+  repositoryInput.readOnly = true;
+  repositoryError.textContent = '';
+  repositoryStatus.textContent = 'Adding roadmap…';
+  const failure = await addRoadmap(issue.url);
+  if (!failure) return;
+  addingRoadmap = false;
+  repositoryStatus.textContent = '';
+  repositoryError.textContent = failure;
+  for (const item of buttons) item.disabled = false;
+  browseRepository.disabled = moreIssues.disabled = false;
+  repositoryInput.readOnly = false;
+  button.focus();
+}
+
+async function loadRepositoryIssues(cursor) {
+  const repository = cursor ? browsedRepository : repositoryInput.value;
+  if (!cursor) clearRepositoryResults();
+  const controller = new AbortController();
+  repositoryRequest = controller;
+  const params = new URLSearchParams({ repository });
+  if (cursor) params.set('cursor', cursor);
+  browseRepository.disabled = moreIssues.disabled = true;
+  repositoryError.textContent = '';
+  repositoryStatus.textContent = 'Loading repository issues…';
+  try {
+    const response = await fetch('/repository-issues?' + params, {
+      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
+    });
+    const data = await response.json();
+    if (repositoryRequest !== controller) return;
+    if (!response.ok) {
+      repositoryError.textContent = data.error || 'The tracker is unavailable. Try again in a moment.';
+      return;
+    }
+    browsedRepository = repository;
+    nextIssues = data.next;
+    moreIssues.hidden = !nextIssues;
+    for (const issue of data.issues) {
+      const row = element('li', repositoryIssues);
+      const state = issue.state === 'OPEN' ? 'Open' : 'Closed';
+      const button = element('button', row, 'close', `#${issue.number} ${issue.title} · ${state}`);
+      button.type = 'button';
+      button.addEventListener('click', () => selectRepositoryIssue(issue, button));
+    }
+  } catch {
+    if (repositoryRequest === controller)
+      repositoryError.textContent = 'Could not reach the tracker. Try again in a moment.';
+  } finally {
+    if (repositoryRequest === controller) {
+      repositoryRequest = null;
+      browseRepository.disabled = moreIssues.disabled = false;
+      repositoryStatus.textContent = repositoryError.textContent ? '' :
+        repositoryIssues.children.length ? `${repositoryIssues.children.length} issues shown.` : 'This repository has no issues.';
+    }
+  }
+}
+
+repositoryInput.addEventListener('input', clearRepositoryResults);
+repositoryForm.addEventListener('submit', (event) => {
+  event.preventDefault();
+  if (!addingRoadmap && !repositoryRequest) loadRepositoryIssues();
+});
+moreIssues.addEventListener('click', () => {
+  if (nextIssues && !addingRoadmap && !repositoryRequest) loadRepositoryIssues(nextIssues);
 });
 
 const settingsDialog = document.getElementById('settings-dialog');
