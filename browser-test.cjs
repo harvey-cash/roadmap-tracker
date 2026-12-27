@@ -95,6 +95,62 @@ test('wave headings reflect GitHub issue closure after a refresh', async (t) => 
   assert.equal(await page.locator('[data-issue="1"][data-s="done"]').count(), 1);
 });
 
+test('ready cards show an accessible badge only while eligible to start', async (t) => {
+  const dir = await fs.mkdtemp(join(tmpdir(), 'roadmap-browser-ready-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  let updated = false;
+  const server = service({
+    roadmaps: ['https://github.com/example/demo/issues/285'],
+    cacheDir: dir,
+    refreshInterval: 1000,
+    read: async ({ number, path }) => ({
+      number,
+      path,
+      title: 'Fixture roadmap',
+      issues: [
+        makeIssue(1, [], { status: updated ? 'doing' : 'todo' }),
+        makeIssue(2, [3]),
+        makeIssue(3, [], { status: updated ? 'done' : 'doing', closed: updated }),
+        makeIssue(4, [], { reviewRequired: true }),
+        makeIssue(5, [], { status: 'pr' }),
+        makeIssue(6, [], { status: 'done', closed: true }),
+        makeIssue(7, [], { cancelled: true, closed: true }),
+        makeIssue(8, [9]),
+        makeIssue(9, [8]),
+        makeIssue(10, [11]),
+        makeIssue(11, [], { status: 'done', closed: true, reviewRequired: true }),
+      ],
+      external: [],
+    }),
+  });
+  await new Promise((resolve) => server.listen(0, 'localhost', resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 375, height: 812 } });
+  page.setDefaultTimeout(10000);
+  await page.clock.install();
+  await page.goto('http://localhost:' + server.address().port);
+  const readyCards = page.getByRole('button', { name: /Ready to start/ });
+  const badge = (number) =>
+    page.locator(`[data-issue="${number}"]`).getByText('Ready to start', { exact: true });
+
+  await badge(1).waitFor();
+  assert.equal(await readyCards.count(), 1);
+  assert.equal(await readyCards.getAttribute('data-issue'), '1');
+  assert.equal(await page.locator('.node .ready-tag').count(), 1);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
+
+  updated = true;
+  await new Promise((resolve) => setTimeout(resolve, 1100));
+  await page.clock.fastForward(60000);
+  await badge(2).waitFor();
+  assert.equal(await badge(1).count(), 0);
+  assert.equal(await readyCards.count(), 1);
+  assert.equal(await readyCards.getAttribute('data-issue'), '2');
+  assert.equal(await page.locator('.node .ready-tag').count(), 1);
+});
+
 test('given a live board, when membership and dependencies change, then both viewports reflect GitHub and keep local UI state', async (t) => {
   const dir = await fs.mkdtemp(join(tmpdir(), 'roadmap-browser-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
