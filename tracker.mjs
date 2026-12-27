@@ -595,15 +595,19 @@ async function addRoadmap(url) {
   }
 }
 
-function resetRepositoryBrowser() {
+function clearRepositoryResults() {
   repositoryRequest?.abort();
   repositoryRequest = null;
   browsedRepository = nextIssues = null;
-  repositoryForm.reset();
   browseRepository.disabled = moreIssues.disabled = false;
   repositoryIssues.replaceChildren();
   moreIssues.hidden = true;
   repositoryStatus.textContent = repositoryError.textContent = '';
+}
+
+function resetRepositoryBrowser() {
+  clearRepositoryResults();
+  repositoryForm.reset();
   repositoryBrowser.hidden = true;
   form.hidden = false;
 }
@@ -669,11 +673,7 @@ async function selectRepositoryIssue(issue, button) {
 
 async function loadRepositoryIssues(cursor) {
   const repository = cursor ? browsedRepository : repositoryInput.value;
-  if (!cursor) {
-    browsedRepository = nextIssues = null;
-    repositoryIssues.replaceChildren();
-    moreIssues.hidden = true;
-  }
+  if (!cursor) clearRepositoryResults();
   const controller = new AbortController();
   repositoryRequest = controller;
   const params = new URLSearchParams({ repository });
@@ -714,6 +714,7 @@ async function loadRepositoryIssues(cursor) {
   }
 }
 
+repositoryInput.addEventListener('input', clearRepositoryResults);
 repositoryForm.addEventListener('submit', (event) => {
   event.preventDefault();
   if (!addingRoadmap && !repositoryRequest) loadRepositoryIssues();

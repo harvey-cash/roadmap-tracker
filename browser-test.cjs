@@ -344,6 +344,9 @@ test('the add-roadmap dialog browses issue pages before registering a selection'
   let releaseSlowBrowse;
   const slowBrowse = new Promise((resolve) => { releaseSlowBrowse = resolve; });
   t.after(releaseSlowBrowse);
+  let releaseStaleBrowse;
+  const staleBrowse = new Promise((resolve) => { releaseStaleBrowse = resolve; });
+  t.after(releaseStaleBrowse);
   const server = service({
     roadmaps: [initial],
     cacheDir: dir,
@@ -356,6 +359,7 @@ test('the add-roadmap dialog browses issue pages before registering a selection'
     },
     listRepositoryIssues: async ({ repository }, cursor) => {
       if (repository === 'octo/slow') await slowBrowse;
+      if (repository === 'octo/stale') await staleBrowse;
       if (repository === 'octo/unavailable') return null;
       const nodes = repository === 'octo/empty' ? [] : cursor ?
         [{ number: 42, title: 'Pick this roadmap', state: 'CLOSED' }] :
@@ -380,9 +384,11 @@ test('the add-roadmap dialog browses issue pages before registering a selection'
     await page.getByRole('button', { name: 'Add roadmap' }).click();
     await dialog.getByRole('button', { name: 'Browse repository issues' }).click();
   };
+  const repositoryInput = dialog.getByLabel('GitHub repository URL');
+  const browseButton = dialog.getByRole('button', { name: 'Browse issues' });
   const browse = async (url) => {
-    await dialog.getByLabel('GitHub repository URL').fill(url);
-    await dialog.getByRole('button', { name: 'Browse issues' }).click();
+    await repositoryInput.fill(url);
+    await browseButton.click();
   };
 
   await open();
@@ -395,15 +401,42 @@ test('the add-roadmap dialog browses issue pages before registering a selection'
   assert.equal(page.url(), origin + '/');
 
   await open();
+  const staleRepository = 'https://github.com/octo/stale';
+  await browse(staleRepository);
+  await dialog.getByText('Loading repository issues…').waitFor();
+  const cancelledRequest = page.waitForEvent('requestfailed', (request) =>
+    new URL(request.url()).searchParams.get('repository') === staleRepository,
+  );
+  const emptyRepository = 'https://github.com/octo/empty';
+  await repositoryInput.fill(emptyRepository);
+  assert.equal(await repositoryInput.inputValue(), emptyRepository);
+  assert.equal(await browseButton.isEnabled(), true);
+  assert.equal(await dialog.locator('#repository-status').textContent(), '');
+  await cancelledRequest;
+  releaseStaleBrowse();
+
   await browse('https://example.com/octo/other');
   await dialog.getByRole('alert').getByText(/Paste a GitHub repository URL/).waitFor();
   await browse('https://github.com/octo/unavailable');
   await dialog.getByRole('alert').getByText(/Repository unavailable/).waitFor();
-  await browse('https://github.com/octo/empty');
+  await browse(emptyRepository);
   await dialog.getByText('This repository has no issues.').waitFor();
-  await browse('https://github.com/octo/other');
-  await dialog.getByRole('button', { name: '#51 Newest issue · Open' }).waitFor();
-  await dialog.getByRole('button', { name: 'Load more issues' }).click();
+  const otherRepository = 'https://github.com/octo/other';
+  const firstIssue = dialog.getByRole('button', { name: '#51 Newest issue · Open' });
+  const loadMore = dialog.getByRole('button', { name: 'Load more issues' });
+  await browse(otherRepository);
+  await firstIssue.waitFor();
+  await loadMore.waitFor();
+  await repositoryInput.fill(emptyRepository);
+  assert.equal(await repositoryInput.inputValue(), emptyRepository);
+  assert.equal(await firstIssue.count(), 0);
+  assert.equal(await loadMore.isVisible(), false);
+  assert.equal(await dialog.locator('#repository-status').textContent(), '');
+  assert.deepEqual(registered, []);
+
+  await browse(otherRepository);
+  await firstIssue.waitFor();
+  await loadMore.click();
   const selectedIssue = dialog.getByRole('button', { name: '#42 Pick this roadmap · Closed' });
   await selectedIssue.waitFor();
   assert.equal(await dialog.getByRole('button', { name: 'Load more issues' }).isVisible(), false);
