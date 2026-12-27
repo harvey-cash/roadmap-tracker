@@ -230,6 +230,15 @@ test('given a wide graph, review holds, external blockers and cycles, when sched
   );
 });
 
+test('wave completion requires explicit closure for every assigned issue', async () => {
+  const { isWaveComplete } = await import('./waves.mjs');
+  const closed = issue(1, [], { closed: true });
+  assert.equal(isWaveComplete([closed]), true);
+  assert.equal(isWaveComplete([]), false);
+  assert.equal(isWaveComplete([closed, issue(2, [], { closed: false })]), false);
+  assert.equal(isWaveComplete([closed, issue(2, [], { status: 'done' })]), false);
+});
+
 test('given concurrent roadmap reads, when GitHub is slow or fails, then HTTP stays available and cached roadmaps stay isolated', async (t) => {
   const dir = await fs.mkdtemp(join(tmpdir(), 'roadmap-cache-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
