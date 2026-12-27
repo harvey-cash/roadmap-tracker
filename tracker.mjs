@@ -189,7 +189,14 @@ function render(snapshot, waveLimit) {
     return issue.cancelled || issue.status === 'done' ? [] : issue.waiting;
   }
 
+  const currentWaveIndex = waves.findIndex((cards) => !isWaveComplete(cards));
   function makeRow(cards, wave) {
+    let divider;
+    if (cards === waves[currentWaveIndex]) divider = 'Current wave';
+    else if (currentWaveIndex >= 0 && cards === waves[currentWaveIndex + 1]) divider = 'Future waves';
+    else if (cards === waves[0]) divider = 'Past waves';
+    if (divider) element('h2', rows, 'wave-divider', divider);
+
     const row = element('div', rows, 'r');
     row.dataset.wave = wave || 'unscheduled';
     const heading = element('h2', row, 'wave');
