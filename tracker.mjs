@@ -381,10 +381,16 @@ function render(snapshot) {
     if (userAction) save();
   }
 
-  plot.addEventListener('click', (event) => {
-    if (selected && !info.contains(event.target) && !event.target.closest('.node'))
-      choose(null, true);
-  });
+  outsideClickController?.abort();
+  outsideClickController = new AbortController();
+  document.addEventListener(
+    'click',
+    (event) => {
+      if (selected && !info.contains(event.target) && !event.target.closest('.node'))
+        choose(null, true);
+    },
+    { signal: outsideClickController.signal },
+  );
   plot.addEventListener('keydown', (event) => {
     if (event.key === 'Escape' && selected) {
       const previous = byId.get(selected);
@@ -466,6 +472,7 @@ function render(snapshot) {
 }
 
 let observer;
+let outsideClickController;
 let version;
 let lastSync;
 async function update() {
