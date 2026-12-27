@@ -127,6 +127,10 @@ test('given a live board, when membership and dependencies change, then both vie
   assert.equal(await page.locator('#info').getByText('Draft · CI PENDING').count(), 1);
   assert.equal(await page.locator('.links').isVisible(), false);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
+  await page.locator('#info').getByText('No approval required').click();
+  assert.equal(await page.locator('#info').isVisible(), true);
+  await page.locator('header h1').click();
+  assert.equal(await page.locator('#info').isVisible(), false);
 
   const second = await browser.newPage({ viewport: { width: 800, height: 650 } });
   await second.goto(origin);
