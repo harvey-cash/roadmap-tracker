@@ -67,4 +67,30 @@ corepack pnpm test
 The tests use fixtures for GitHub responses and Chromium for the interactive
 board. The application has no npm runtime dependencies.
 
+### Issue-to-PR workflow in Codex
+
+Start a Codex session from the Roadmap Tracker checkout or task worktree.
+Use a Codex client with subagents enabled, Git, and an authenticated GitHub
+CLI. The task needs GitHub read access and an authorized identity for issue
+labels, branch pushes, and draft PR updates. Use the project's configured
+publisher for write commands when the default identity is read-only. Supply
+credentials through the local environment or credential manager.
+
+In the prompt, explicitly invoke `$orchestrate` and give the approved issue URL.
+
+```text
+$orchestrate Deliver the approved issue https://github.com/harvey-cash/roadmap-tracker/issues/123 through a verified PR for human merge.
+```
+
+Replace `123` with the actual issue number. Supply an existing task branch and
+worktree if you have one. Pass the same prompt in single quotes to
+`codex exec` to preserve `$orchestrate`. Use a session with permission to
+delegate, write to the task worktree, and reach GitHub.
+
+Codex discovers the [orchestrate skill](.agents/skills/orchestrate/SKILL.md)
+and its three companion skills from `.agents/skills`. The workflow delegates
+implementation and independent review, opens a draft PR, and verifies the
+[Tests workflow](docs/verification.md#verify-the-pull-request-run). It marks the
+PR ready once the gates pass and leaves merge to the human.
+
 [MIT license](LICENSE)
