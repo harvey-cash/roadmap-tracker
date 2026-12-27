@@ -642,3 +642,65 @@ test('cards summarize outstanding blockers and details link every blocker', asyn
   assert.equal(await links.count(), 0);
   assert.equal(await detail.getByRole('link', { name: externalLink }).count(), 1);
 });
+
+test('PR cards show accessible stage and check indicators for the primary open PR', async (t) => {
+  const dir = await fs.mkdtemp(join(tmpdir(), 'roadmap-browser-pr-indicators-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const pull = (number, stage, ci) => ({ number, path: '/example/demo/pull/' + number, stage, ci });
+  let primary = pull(72, 'Draft', 'PENDING');
+  const secondary = pull(71, 'In review', 'FAILURE');
+  const withPulls = (number, ...open) => makeIssue(number, [], { status: 'pr', open, pull: open[0] });
+  const server = service({
+    roadmaps: ['https://github.com/example/demo/issues/285'],
+    cacheDir: dir,
+    refreshInterval: 1000,
+    read: async ({ number, path }) => ({
+      number,
+      path,
+      title: 'Fixture roadmap',
+      issues: [
+        withPulls(1, primary, secondary),
+        withPulls(2, pull(73, 'In review', 'ERROR')),
+        withPulls(3, pull(74, 'In review', 'No checks')),
+        withPulls(4, pull(75, 'In review', 'UNRECOGNIZED')),
+        withPulls(5, pull(76, 'Draft', 'EXPECTED')),
+        makeIssue(6, [], { status: 'done', pull: primary }),
+      ],
+      external: [],
+    }),
+  });
+  await new Promise((resolve) => server.listen(0, 'localhost', resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 375, height: 812 } });
+  page.setDefaultTimeout(10000);
+  await page.clock.install();
+  await page.goto('http://localhost:' + server.address().port);
+
+  const card = (number) => page.locator(`[data-issue="${number}"]`);
+  const primaryCard = card(1);
+  const badge = (number, text, tone) =>
+    card(number).locator(`.pr-indicator[data-tone="${tone}"]`).filter({ hasText: new RegExp('^' + text + '$') });
+  await page.getByRole('button', { name: /^#1\b.*Draft.*Checks running/ }).waitFor();
+  for (const [number, text, tone] of [
+    [1, 'Draft', 'neutral'], [1, 'Checks running', 'running'],
+    [2, 'Ready', 'success'], [2, 'Checks failed', 'failure'], [3, 'No checks', 'neutral'],
+    [4, 'Checks unknown', 'neutral'], [5, 'Checks expected', 'running'],
+  ]) assert.equal(await badge(number, text, tone).isVisible(), true, text);
+  assert.equal(await card(6).locator('.pr-indicators').count(), 0);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
+
+  await primaryCard.click();
+  const info = page.getByRole('region', { name: 'Issue details' });
+  assert.equal(await info.getByRole('link', { name: 'PR #72', exact: true }).count(), 1);
+  assert.equal(await info.getByRole('link', { name: 'PR #71', exact: true }).count(), 1);
+
+  primary = pull(72, 'In review', 'SUCCESS');
+  await new Promise((resolve) => setTimeout(resolve, 1100));
+  await page.clock.fastForward(60000);
+  await page.getByRole('button', { name: /^#1\b.*Ready.*Checks passed/ }).waitFor();
+  assert.equal(await badge(1, 'Ready', 'success').isVisible(), true);
+  assert.equal(await badge(1, 'Checks passed', 'success').isVisible(), true);
+  assert.equal(await info.getByRole('link', { name: 'PR #71', exact: true }).count(), 1);
+});

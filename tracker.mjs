@@ -12,6 +12,14 @@ const labels = {
   pr: 'In PR',
   done: 'Complete / merged',
 };
+const checkStates = new Map([
+  ['PENDING', ['running', 'Checks running']],
+  ['EXPECTED', ['running', 'Checks expected']],
+  ['SUCCESS', ['success', 'Checks passed']],
+  ['ERROR', ['failure', 'Checks failed']],
+  ['FAILURE', ['failure', 'Checks failed']],
+  ['No checks', ['neutral', 'No checks']],
+]);
 const glyphs = {
   todo: 'M5 8a3 3 0 1 0 6 0 3 3 0 1 0-6 0',
   doing: 'M8 2.5a5.5 5.5 0 1 1-5.5 5.5',
@@ -200,6 +208,11 @@ function render(snapshot, waveLimit) {
       const remaining = waiting.length - shown.length;
       if (remaining) shown.push(remaining + ' more');
       const blockerSummary = shown.length ? 'Blocked by ' + shown.join(' · ') : '';
+      const pull = issue.status === 'pr' ? issue.open[0] : null;
+      const indicators = pull ? [
+        pull.stage === 'Draft' ? ['neutral', 'Draft'] : ['success', 'Ready'],
+        checkStates.get(pull.ci) ?? ['neutral', pull.ci ? 'Checks unknown' : 'No checks'],
+      ] : [];
       const outer = element('div', track, 'item' + (issue.ready ? ' readyNode' : ''));
       const btn = element('button', outer, 'node');
       btn.type = 'button';
@@ -209,9 +222,10 @@ function render(snapshot, waveLimit) {
       btn.setAttribute('aria-expanded', 'false');
       btn.setAttribute(
         'aria-label',
-        [name(issue), issue.title, labels[issue.status], owner(issue), issueStateText(issue), blockerSummary]
-          .filter(Boolean)
-          .join('. '),
+        [
+          name(issue), issue.title, labels[issue.status], owner(issue), issueStateText(issue),
+          blockerSummary, ...indicators.map(([, text]) => text),
+        ].filter(Boolean).join('. '),
       );
       const meta = element('span', btn, 'meta');
       icon(meta, issue.status);
@@ -220,6 +234,13 @@ function render(snapshot, waveLimit) {
       const role = icon(meta, issue.reviewRequired ? 'you' : 'agent');
       if (issue.reviewRequired) element('span', role, '', 'Review');
       element('span', btn, 'label', issue.title);
+      if (indicators.length) {
+        const badges = element('span', btn, 'pr-indicators');
+        for (const [tone, text] of indicators) {
+          const badge = element('span', badges, 'pr-indicator', text);
+          badge.dataset.tone = tone;
+        }
+      }
       if (!issue.wave || issue.cancelled) element('span', btn, 'warning', issueStateText(issue));
       if (blockerSummary) element('span', btn, 'warning blockers', blockerSummary);
       const prerequisites = issue.after.filter((id) => !waiting.includes(id));
