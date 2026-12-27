@@ -4,7 +4,7 @@ const { test } = require('node:test');
 const fs = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
-const { chromium } = require('@playwright/test');
+const { chromium, expect } = require('@playwright/test');
 const { service } = require('./server.cjs');
 const { read } = require('./github.cjs');
 
@@ -703,4 +703,51 @@ test('PR cards show accessible stage and check indicators for the primary open P
   assert.equal(await badge(1, 'Ready', 'success').isVisible(), true);
   assert.equal(await badge(1, 'Checks passed', 'success').isVisible(), true);
   assert.equal(await info.getByRole('link', { name: 'PR #71', exact: true }).count(), 1);
+});
+
+test('cards show full GitHub label names and refresh them without losing issue details', async (t) => {
+  const dir = await fs.mkdtemp(join(tmpdir(), 'roadmap-browser-labels-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const longLabel = 'unusually-long-project-specific-classification';
+  const initial = ['bug', 'docs', 'enhancement', 'in-progress', 'custom: review', 'needs triage', longLabel];
+  let labels = initial;
+  const server = service({
+    roadmaps: ['https://github.com/example/demo/issues/285'],
+    cacheDir: dir,
+    refreshInterval: 1000,
+    read: async ({ number, path }) => ({
+      number, path, title: 'Fixture roadmap',
+      issues: [makeIssue(1, [], { labels }), makeIssue(2)],
+      external: [],
+    }),
+  });
+  await new Promise((resolve) => server.listen(0, 'localhost', resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 375, height: 812 } });
+  page.setDefaultTimeout(10000);
+  await page.clock.install();
+  await page.goto('http://localhost:' + server.address().port);
+
+  const card = page.getByRole('button', { name: /^#1\b/ });
+  await expect(card).toHaveAccessibleDescription(initial.join(' '));
+  const chips = card.locator('.issue-label');
+  assert.deepEqual(await chips.allTextContents(), initial);
+  assert.equal(await page.locator('[data-issue="2"] .issue-labels').count(), 0);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
+  assert.ok(await chips.evaluateAll((nodes) =>
+    nodes.every((node) => node.scrollWidth <= node.clientWidth)));
+
+  await card.focus();
+  await page.keyboard.press('Enter');
+  const detail = page.getByRole('region', { name: 'Issue details' });
+  assert.equal(await detail.getByText(longLabel, { exact: false }).isVisible(), true);
+
+  labels = ['enhancement', 'custom: verified'];
+  await new Promise((resolve) => setTimeout(resolve, 1100));
+  await page.clock.fastForward(60000);
+  await expect(card).toHaveAccessibleDescription(labels.join(' '));
+  assert.deepEqual(await chips.allTextContents(), labels);
+  assert.equal(await detail.getByText('Labels · enhancement, custom: verified').isVisible(), true);
 });

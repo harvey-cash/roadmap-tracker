@@ -260,6 +260,12 @@ function render(snapshot, waveLimit) {
           'warning',
           'External · ' + external.map((id) => name(reference(id))).join(' · '),
         );
+      if (issue.labels.length) {
+        const tags = element('span', btn, 'issue-labels');
+        tags.id = 'issue-labels-' + issue.id;
+        btn.setAttribute('aria-describedby', tags.id);
+        for (const label of issue.labels) element('span', tags, 'issue-label', label);
+      }
       btn.addEventListener('click', () => choose(selected === issue.id ? null : issue.id, true));
       btn.addEventListener('pointerenter', (event) => {
         if (event.pointerType === 'mouse') showHover(issue.id);
