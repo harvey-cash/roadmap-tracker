@@ -214,6 +214,7 @@ async function read(roadmap, graphql = request, canShare) {
       : connections.closedByPullRequestsReferences.nodes;
     return {
       ...issue,
+      closed: node.state === 'CLOSED',
       after: after.sort(),
       labels,
       ...status(node, labels, pulls),

@@ -1,5 +1,5 @@
 /* global document, location, scrollY, scrollTo, innerHeight, window, ResizeObserver, getComputedStyle */
-import { schedule, waveLimit } from './waves.mjs';
+import { isWaveComplete, schedule, waveLimit } from './waves.mjs';
 
 const roadmap = new URL(location.href).searchParams.get('roadmap');
 const storageKey = 'roadmap-tracker:' + roadmap;
@@ -179,10 +179,11 @@ function render(snapshot) {
   function makeRow(cards, wave) {
     const row = element('div', rows, 'r');
     row.dataset.wave = wave || 'unscheduled';
-    const heading = element('div', row, 'wave');
+    const heading = element('h2', row, 'wave');
     if (wave) {
       element('span', heading, '', 'Wave');
       element('span', heading, 'num', String(wave).padStart(2, '0'));
+      if (isWaveComplete(cards)) element('span', heading, 'wave-complete', 'Completed');
     } else {
       element('span', heading, '', 'Held');
     }
