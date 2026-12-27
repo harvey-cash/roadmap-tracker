@@ -25,6 +25,13 @@ whole number from 1 to 10. Clear the roadmap override to inherit the shared
 default. Settings are saved in `settings.json` under `TRACKER_CACHE` and
 shared by everyone who can reach the tracker.
 
+The tracker saves wave placement for each board under `TRACKER_CACHE`. When
+every issue in a wave closes, its existing cards stay together and new issues
+go into the earliest incomplete wave with room after their prerequisites.
+The wave limit applies to open waves. Reopening an issue makes its wave
+available again. Dependency changes take precedence when the old placement
+would violate prerequisite order.
+
 Add work as native GitHub sub-issues of a roadmap parent. Use **Blocked by** to
 define order. The optional `in-progress` and `human-review-required` labels
 mark work in progress and outstanding human approval. The tracker reads GitHub

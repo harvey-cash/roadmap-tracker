@@ -5,7 +5,8 @@ const { createHash } = require('node:crypto');
 const github = require('./github.cjs');
 const { loadRegistrations, loadRoadmaps, parseIssueUrl, parseRepositoryUrl } = require('./roadmaps.cjs');
 const { openSettings } = require('./settings.cjs');
-const { definitions, isSettingValue } = require('./settings.mjs');
+const { definitions, isSettingValue, maxIssuesPerWave } = require('./settings.mjs');
+const { schedule } = require('./waves.mjs');
 
 const cacheLimit = 12;
 const refreshLimit = 2;
@@ -21,6 +22,38 @@ const files = new Map([
 
 function version(body) {
   return createHash('sha256').update(body).digest('hex');
+}
+
+async function readSavedJson(path, limit) {
+  try {
+    if ((await fs.stat(path)).size <= limit) return JSON.parse(await fs.readFile(path, 'utf8'));
+  } catch {
+    // An unavailable cache is recoverable on the next successful read.
+  }
+}
+
+function validWaveHistory(waves) {
+  if (!Array.isArray(waves)) return false;
+  let previous = 0;
+  const seen = new Set();
+  for (const row of waves) {
+    if (!Array.isArray(row) || row.length !== 2) return false;
+    const [wave, ids] = row;
+    if (!Number.isSafeInteger(wave) || wave <= previous || !Array.isArray(ids) || !ids.length)
+      return false;
+    for (const id of ids) {
+      if (typeof id !== 'string' || !id || seen.has(id)) return false;
+      seen.add(id);
+    }
+    previous = wave;
+  }
+  return true;
+}
+
+function waveHistory(roadmap, limit, previous) {
+  return schedule(roadmap.issues, roadmap.external, limit, previous).waves.map((row) => [
+    row[0].wave, row.map(({ id }) => id),
+  ]);
 }
 
 function sameOrigin(req) {
@@ -82,6 +115,8 @@ function service({
     cacheDir,
     version(configured.has(number) ? number : JSON.stringify([number, sharePolicy])) + '.json',
   );
+  // Wave placements are installation state and outlive evicted offline snapshots.
+  const historyFile = (number) => file(number) + '.waves';
 
   async function register(roadmap) {
     const repo = await lookupIssue(roadmap).catch(() => null);
@@ -226,30 +261,50 @@ function service({
   }
 
   async function load(number, state) {
-    try {
-      const path = file(number);
-      if ((await fs.stat(path)).size > maxBytes + 4096) return;
-      const { at, roadmap } = JSON.parse(await fs.readFile(path, 'utf8'));
-      if (
-        roadmap?.path !== registry.get(number).path ||
-        !Number.isFinite(Date.parse(at)) ||
-        !Array.isArray(roadmap.issues) ||
-        !Array.isArray(roadmap.external)
-      )
-        return;
-      const body = JSON.stringify(roadmap);
-      state.snapshot = { number, at, body, version: version(body) };
-    } catch {
-      // A missing or unreadable cache is recoverable on the next successful read.
+    const [saved, history] = await Promise.all([
+      readSavedJson(file(number), maxBytes + 4096),
+      readSavedJson(historyFile(number), maxBytes),
+    ]);
+    if (history && Number.isFinite(Date.parse(history.at)) &&
+        isSettingValue(maxIssuesPerWave, history.limit) && validWaveHistory(history.waves)) {
+      state.history = history;
     }
+    const { at, roadmap } = saved ?? {};
+    if (
+      roadmap?.path !== registry.get(number).path ||
+      !Number.isFinite(Date.parse(at)) ||
+      !Array.isArray(roadmap.issues) ||
+      !Array.isArray(roadmap.external)
+    )
+      return;
+    const limit = isSettingValue(maxIssuesPerWave, saved.waveLimit)
+      ? saved.waveLimit
+      : roadmapSettings(number).maxIssuesPerWave.effective;
+    // Older snapshots predate saved placements. Capture the last known board before refreshing.
+    if (!validWaveHistory(roadmap.waveHistory)) {
+      try {
+        roadmap.waveHistory = waveHistory(roadmap, limit);
+      } catch {
+        return;
+      }
+    }
+    if (!state.history || Date.parse(at) > Date.parse(state.history.at))
+      state.history = { at, limit, waves: roadmap.waveHistory };
+    const body = JSON.stringify(roadmap);
+    state.snapshot = { number, at, limit, body, version: version(body) };
+  }
+
+  async function writeSavedJson(path, body) {
+    await fs.mkdir(cacheDir, { recursive: true, mode: 0o700 });
+    await fs.writeFile(path + '.tmp', body, { mode: 0o600 });
+    await fs.rename(path + '.tmp', path);
   }
 
   async function store(snapshot) {
-    await fs.mkdir(cacheDir, { recursive: true, mode: 0o700 });
-    const path = file(snapshot.number);
-    const body = '{"at":' + JSON.stringify(snapshot.at) + ',"roadmap":' + snapshot.body + '}';
-    await fs.writeFile(path + '.tmp', body, { mode: 0o600 });
-    await fs.rename(path + '.tmp', path);
+    const body =
+      '{"at":' + JSON.stringify(snapshot.at) + ',"waveLimit":' + snapshot.limit +
+      ',"roadmap":' + snapshot.body + '}';
+    await writeSavedJson(file(snapshot.number), body);
     const names = (await fs.readdir(cacheDir)).filter((name) => /^[a-f0-9]{64}\.json$/.test(name));
     const entries = await Promise.all(
       names.map(async (name) => {
@@ -269,18 +324,31 @@ function service({
       const data = await read(target, undefined, configured.has(number) ? undefined : canShare);
       if (data.path !== target.path || data.number !== target.number)
         throw Error('Unexpected GitHub roadmap');
-      const body = JSON.stringify(data);
+      const limit = roadmapSettings(number).maxIssuesPerWave.effective;
+      let previous = state.history?.waves;
+      if (state.snapshot && state.snapshot.at === state.history?.at && state.history.limit !== limit)
+        previous = waveHistory(JSON.parse(state.snapshot.body), limit, previous);
+      const waves = waveHistory(data, limit, previous);
+      const body = JSON.stringify({ ...data, waveHistory: waves });
       if (Buffer.byteLength(body) > maxBytes) throw Error('Roadmap exceeds tracker snapshot limit');
-      state.snapshot = { number, body, at: new Date().toISOString(), version: version(body) };
+      const at = new Date().toISOString();
+      state.history = { at, limit, waves };
+      state.snapshot = { number, body, at, limit, version: version(body) };
       state.warning = '';
     } catch (error) {
       const message = /exceeds tracker/.test(error.message) ? error.message : '';
       state.warning = message || 'GitHub refresh failed · retrying';
       return;
     }
-    await store(state.snapshot).catch(() => {
-      state.warning = 'Could not save the offline snapshot';
-    });
+    const [history, offline] = await Promise.allSettled([
+      writeSavedJson(historyFile(number), JSON.stringify(state.history)),
+      store(state.snapshot),
+    ]);
+    if (history.status === 'rejected') state.warning = 'Could not save wave placements';
+    if (offline.status === 'rejected') {
+      const warning = 'Could not save the offline snapshot';
+      state.warning = state.warning ? state.warning + ' · ' + warning : warning;
+    }
   }
 
   const server = http.createServer(async (req, res) => {

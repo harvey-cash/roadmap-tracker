@@ -90,7 +90,9 @@ function save() {
 window.addEventListener('pagehide', save);
 
 function render(snapshot, waveLimit) {
-  const { waves, unscheduled, byId, outside } = schedule(snapshot.issues, snapshot.external, waveLimit);
+  const { waves, unscheduled, byId, outside } = schedule(
+    snapshot.issues, snapshot.external, waveLimit, snapshot.waveHistory,
+  );
   const all = [...byId.values()];
   const reference = (id) => byId.get(id) || outside.get(id);
   const name = (item) =>
@@ -285,7 +287,7 @@ function render(snapshot, waveLimit) {
     });
   }
 
-  waves.forEach((cards, index) => makeRow(cards, index + 1));
+  waves.forEach((cards) => makeRow(cards, cards[0].wave));
   if (unscheduled.length) {
     element('p', rows, 'warning', 'Dependency cycles prevent scheduling the issues below.');
     for (let i = 0; i < unscheduled.length; i += waveLimit)
