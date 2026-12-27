@@ -347,6 +347,30 @@ button {
   font-weight: 650;
   line-height: 1.15;
 }
+#tracker .pr-indicators {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.15;
+}
+#tracker .pr-indicator {
+  --badge-tone: var(--quiet);
+  border-radius: 5px;
+  padding: 2px 4px;
+  color: color-mix(in srgb, var(--badge-tone) 83%, var(--foreground));
+  background: color-mix(in srgb, var(--badge-tone) 14%, var(--background));
+}
+#tracker .pr-indicator[data-tone='running'] {
+  --badge-tone: var(--viz-series-2);
+}
+#tracker .pr-indicator[data-tone='success'] {
+  --badge-tone: var(--green);
+}
+#tracker .pr-indicator[data-tone='failure'] {
+  --badge-tone: light-dark(#a2263c, #f498a8);
+}
 #tracker .label {
   font-size: 13px;
   font-weight: 500;
