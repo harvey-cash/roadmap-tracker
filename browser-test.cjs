@@ -335,6 +335,89 @@ test('given the add-roadmap form, when a URL is submitted, then errors keep the 
   assert.equal(await nav.getByRole('link').count(), 2);
 });
 
+test('the add-roadmap dialog browses issue pages before registering a selection', async (t) => {
+  const dir = await fs.mkdtemp(join(tmpdir(), 'roadmap-browser-browse-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const initial = 'https://github.com/example/demo/issues/285';
+  const target = 'https://github.com/octo/other/issues/42';
+  const registered = [];
+  let releaseSlowBrowse;
+  const slowBrowse = new Promise((resolve) => { releaseSlowBrowse = resolve; });
+  t.after(releaseSlowBrowse);
+  const server = service({
+    roadmaps: [initial],
+    cacheDir: dir,
+    read: async ({ number, path }) => ({
+      number, path, title: 'Roadmap ' + number, issues: [], external: [],
+    }),
+    lookupIssue: async ({ number, repository }) => {
+      registered.push({ number, repository });
+      return { nameWithOwner: repository, visibility: 'PUBLIC', issueOrPullRequest: { __typename: 'Issue' } };
+    },
+    listRepositoryIssues: async ({ repository }, cursor) => {
+      if (repository === 'octo/slow') await slowBrowse;
+      if (repository === 'octo/unavailable') return null;
+      const nodes = repository === 'octo/empty' ? [] : cursor ?
+        [{ number: 42, title: 'Pick this roadmap', state: 'CLOSED' }] :
+        [{ number: 51, title: 'Newest issue', state: 'OPEN' }];
+      const next = repository === 'octo/other' && !cursor;
+      return { nameWithOwner: repository, visibility: 'PUBLIC', issues: {
+        nodes, pageInfo: { hasNextPage: next, endCursor: next ? 'next-page' : null },
+      } };
+    },
+  });
+  await new Promise((resolve) => server.listen(0, 'localhost', resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const origin = 'http://localhost:' + server.address().port;
+  const page = await browser.newPage({ viewport: { width: 375, height: 812 } });
+  page.setDefaultTimeout(10000);
+  await page.goto(origin);
+  await page.getByRole('heading', { name: 'Roadmap 285' }).waitFor();
+  const dialog = page.getByRole('dialog', { name: 'Add roadmap' });
+  const open = async () => {
+    await page.getByRole('button', { name: 'Add roadmap' }).click();
+    await dialog.getByRole('button', { name: 'Browse repository issues' }).click();
+  };
+  const browse = async (url) => {
+    await dialog.getByLabel('GitHub repository URL').fill(url);
+    await dialog.getByRole('button', { name: 'Browse issues' }).click();
+  };
+
+  await open();
+  await browse('https://github.com/octo/slow');
+  await dialog.getByText('Loading repository issues…').waitFor();
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  releaseSlowBrowse();
+  await dialog.waitFor({ state: 'hidden' });
+  assert.deepEqual(registered, []);
+  assert.equal(page.url(), origin + '/');
+
+  await open();
+  await browse('https://example.com/octo/other');
+  await dialog.getByRole('alert').getByText(/Paste a GitHub repository URL/).waitFor();
+  await browse('https://github.com/octo/unavailable');
+  await dialog.getByRole('alert').getByText(/Repository unavailable/).waitFor();
+  await browse('https://github.com/octo/empty');
+  await dialog.getByText('This repository has no issues.').waitFor();
+  await browse('https://github.com/octo/other');
+  await dialog.getByRole('button', { name: '#51 Newest issue · Open' }).waitFor();
+  await dialog.getByRole('button', { name: 'Load more issues' }).click();
+  const selectedIssue = dialog.getByRole('button', { name: '#42 Pick this roadmap · Closed' });
+  await selectedIssue.waitFor();
+  assert.equal(await dialog.getByRole('button', { name: 'Load more issues' }).isVisible(), false);
+  assert.equal(await page.locator('#roadmaps a').count(), 1);
+  assert.deepEqual(registered, []);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
+
+  await selectedIssue.click();
+  await page.getByRole('heading', { name: 'Roadmap 42' }).waitFor();
+  assert.equal(new URL(page.url()).searchParams.get('roadmap'), target);
+  await page.getByRole('link', { name: 'octo/other #42', current: 'page' }).waitFor();
+  assert.deepEqual(registered, [{ number: 42, repository: 'octo/other' }]);
+});
+
 test('given settings, when the wave limit changes, then scheduled and held cards follow the effective value', async (t) => {
   const dir = await fs.mkdtemp(join(tmpdir(), 'roadmap-browser-settings-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));

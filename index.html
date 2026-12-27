@@ -21,10 +21,26 @@
           <input id="roadmap-url" type="url" name="url" required maxlength="512" autofocus />
           <p id="roadmap-error" class="warning" role="alert"></p>
           <div class="roadmap-actions">
+            <button type="button" class="close" id="browse-roadmap">Browse repository issues</button>
             <button type="button" class="close" id="cancel-roadmap">Cancel</button>
             <button type="submit" class="close" id="save-roadmap">Add roadmap</button>
           </div>
         </form>
+        <div id="repository-browser" hidden>
+          <form id="repository-form">
+            <label for="repository-url">GitHub repository URL</label>
+            <input id="repository-url" type="url" required maxlength="512" />
+            <div class="roadmap-actions">
+              <button type="button" class="close" id="back-to-issue">Back</button>
+              <button type="button" class="close" id="cancel-repository">Cancel</button>
+              <button type="submit" class="close" id="browse-repository">Browse issues</button>
+            </div>
+          </form>
+          <p id="repository-status" role="status"></p>
+          <p id="repository-error" class="warning" role="alert"></p>
+          <ul id="repository-issues" aria-label="Repository issues"></ul>
+          <button type="button" class="close" id="more-repository-issues" hidden>Load more issues</button>
+        </div>
       </dialog>
       <dialog id="settings-dialog" class="tracker-dialog" aria-labelledby="settings-title">
         <h2 id="settings-title">Settings</h2>

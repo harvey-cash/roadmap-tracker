@@ -125,6 +125,16 @@ async function lookupIssue(roadmap, graphql = request) {
   return repository;
 }
 
+async function listRepositoryIssues(repo, cursor, graphql = request) {
+  const after = cursor ? ',after:' + JSON.stringify(cursor) : '';
+  const { repository } = await graphql(
+    `{${repositoryField(repo)}{${repositoryFields} issues(first:${pageSize}${after},` +
+      'orderBy:{field:CREATED_AT,direction:DESC}){nodes{number title state} pageInfo{hasNextPage endCursor}}}}',
+    AbortSignal.timeout(10000),
+  );
+  return repository;
+}
+
 async function read(roadmap, graphql = request, canShare) {
   const { number, path, repository } = roadmap;
   const signal = AbortSignal.timeout(40000);
@@ -230,4 +240,4 @@ async function read(roadmap, graphql = request, canShare) {
   };
 }
 
-module.exports = { lookupIssue, read, status };
+module.exports = { listRepositoryIssues, lookupIssue, read, status };
