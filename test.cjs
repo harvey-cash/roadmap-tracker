@@ -776,6 +776,7 @@ test('GitHub App user OAuth binds merge authorization to the browser, approved a
   let push = true;
   let revoked = false;
   let exchange;
+  let pausedExchange;
   let requests = 0;
   const auth = createGitHubAuth(config, {
     now: () => clock,
@@ -787,6 +788,12 @@ test('GitHub App user OAuth binds merge authorization to the browser, approved a
         assert.equal(url, 'https://github.com/login/oauth/access_token');
         assert.equal(request.method, 'POST');
         exchange = Object.fromEntries(request.body);
+        if (pausedExchange) {
+          const { entered, resume } = pausedExchange;
+          pausedExchange = null;
+          entered.resolve();
+          await resume.promise;
+        }
         return Response.json({
           access_token: exchange.code === 'other-code' ? otherUserToken : appUserToken,
           expires_in: 120,
@@ -848,8 +855,8 @@ test('GitHub App user OAuth binds merge authorization to the browser, approved a
   });
   const sessionName = '__Host-tracker-github-session';
   const flowName = '__Host-tracker-github-flow';
-  const begin = async () => {
-    const start = await startLogin();
+  const begin = async (cookie = '') => {
+    const start = await startLogin({ ...browserHeaders, Cookie: cookie });
     assert.equal(start.status, 200);
     const rawCookie = start.headers.getSetCookie()[0];
     assert.match(rawCookie, /Path=\/; Secure; HttpOnly; SameSite=Lax; Max-Age=300/);
@@ -942,4 +949,48 @@ test('GitHub App user OAuth binds merge authorization to the browser, approved a
   assert.equal(getCookie(rejected, sessionName), sessionName + '=');
   revoked = false;
   assert.equal((await (await getStatus(live)).json()).login, null);
+
+  async function withCallbackInFlight(whilePending) {
+    const flow = await begin();
+    const entered = Promise.withResolvers();
+    const resume = Promise.withResolvers();
+    pausedExchange = { entered, resume };
+    const pending = callback(flow.state, flow.flow);
+    try {
+      await Promise.race([entered.promise, pending.then(() => {
+        throw Error('Callback returned before beginning the exchange');
+      })]);
+      await whilePending(flow);
+    } finally {
+      resume.resolve();
+      await pending;
+    }
+    return pending;
+  }
+
+  const claimed = await withCallbackInFlight(async ({ flow, state }) => {
+    const replayed = await callback(state, flow);
+    assert.deepEqual(replayed.headers.getSetCookie(), []);
+    assert.match(replayed.headers.get('location'), /github-auth=failed/);
+  });
+  assert.ok(getCookie(claimed, sessionName));
+
+  const canceled = await withCallbackInFlight(async ({ flow }) => {
+    const logout = await request('sign-out', { method: 'POST', headers: { ...browserHeaders, Cookie: flow } });
+    assert.equal(logout.status, 200);
+    assert.equal(getCookie(logout, flowName), flowName + '=');
+  });
+  assert.deepEqual(canceled.headers.getSetCookie(), []);
+  assert.equal((await (await getStatus()).json()).authorized, false);
+
+  let replacement;
+  const superseded = await withCallbackInFlight(async ({ flow }) => {
+    replacement = await begin(flow);
+  });
+  assert.deepEqual(superseded.headers.getSetCookie(), []);
+  const latest = await callback(replacement.state, replacement.flow);
+  assert.ok(getCookie(latest, sessionName));
+
+  const outOfTime = await withCallbackInFlight(() => { clock += 301000; });
+  assert.deepEqual(outOfTime.headers.getSetCookie(), []);
 });

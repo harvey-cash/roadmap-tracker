@@ -216,16 +216,16 @@ function createGitHubAuth(config, { fetch: request = fetch, now = Date.now } = {
     prune();
     const id = cookieValue(req, flowCookie);
     const flow = flows.get(id);
-    flows.delete(id);
-    const cookies = [cookie(flowCookie, '', 0)];
+    const cookies = [];
     const query = new URLSearchParams();
     if (flow) query.set('roadmap', flow.roadmap.url);
     const codes = url.searchParams.getAll('code');
     const states = url.searchParams.getAll('state');
+    const claimed = flow && !flow.claimed && states.length === 1 && states[0] === flow.state &&
+      codes.length === 1 && codes[0] && codes[0].length <= 512 && !url.searchParams.has('error');
+    if (claimed) flow.claimed = true;
     try {
-      if (!flow || states.length !== 1 || states[0] !== flow.state ||
-          codes.length !== 1 || !codes[0] || codes[0].length > 512 || url.searchParams.has('error'))
-        throw Error('Invalid GitHub callback');
+      if (!claimed) throw Error('Invalid GitHub callback');
       const signal = AbortSignal.timeout(8000);
       const result = await githubJson(github + '/login/oauth/access_token', {
         method: 'POST',
@@ -248,7 +248,10 @@ function createGitHubAuth(config, { fetch: request = fetch, now = Date.now } = {
       if (!operators.get(flow.roadmap.repository)?.has(user?.id) ||
           typeof user.login !== 'string' || !user.login)
         throw Error('GitHub account is not enabled for this repository');
-      const seconds = Math.floor((expiresAt - now()) / 1000);
+      const current = now();
+      if (flows.get(id) !== flow || flow.expiresAt <= current)
+        throw Error('GitHub sign-in was canceled or expired');
+      const seconds = Math.floor((expiresAt - current) / 1000);
       if (seconds < 1) throw Error('GitHub user access token expired');
       const sessionId = nonce();
       sessions.delete(cookieValue(req, sessionCookie));
@@ -256,8 +259,11 @@ function createGitHubAuth(config, { fetch: request = fetch, now = Date.now } = {
       cookies.push(cookie(sessionCookie, sessionId, seconds));
     } catch {
       query.set('github-auth', 'failed');
+    } finally {
+      // The browser flow cookie expires on its own. A late response must not clear a newer cookie.
+      if (claimed && flows.get(id) === flow) flows.delete(id);
     }
-    res.writeHead(303, { Location: '/?' + query, 'Set-Cookie': cookies });
+    res.writeHead(303, { Location: '/?' + query, ...(cookies.length ? { 'Set-Cookie': cookies } : {}) });
     res.end();
   }
 
