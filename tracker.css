@@ -173,6 +173,16 @@ button {
   flex: none;
   align-items: center;
 }
+@keyframes issue-in-progress {
+  to {
+    transform: rotate(1turn);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  #tracker .node .meta > .mark[data-s='doing'] svg {
+    animation: issue-in-progress 900ms linear infinite;
+  }
+}
 #tracker #plot {
   position: relative;
   isolation: isolate;

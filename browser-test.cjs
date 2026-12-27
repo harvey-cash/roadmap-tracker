@@ -95,7 +95,7 @@ test('wave headings reflect GitHub issue closure after a refresh', async (t) => 
   assert.equal(await page.locator('[data-issue="1"][data-s="done"]').count(), 1);
 });
 
-test('ready cards show an accessible badge only while eligible to start', async (t) => {
+test('ready and in-progress cards reflect status changes after refresh', async (t) => {
   const dir = await fs.mkdtemp(join(tmpdir(), 'roadmap-browser-ready-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
   let updated = false;
@@ -132,14 +132,27 @@ test('ready cards show an accessible badge only while eligible to start', async 
   await page.clock.install();
   await page.goto('http://localhost:' + server.address().port);
   const readyCards = page.getByRole('button', { name: /Ready to start/ });
-  const badge = (number) =>
-    page.locator(`[data-issue="${number}"]`).getByText('Ready to start', { exact: true });
+  const card = (number) => page.locator(`[data-issue="${number}"]`);
+  const badge = (number) => card(number).getByText('Ready to start', { exact: true });
+  const statusIcon = (number) => card(number).locator('.meta > .mark svg');
+  const animation = (number) =>
+    statusIcon(number).evaluate((icon) => getComputedStyle(icon).animationName);
 
   await badge(1).waitFor();
   assert.equal(await readyCards.count(), 1);
   assert.equal(await readyCards.getAttribute('data-issue'), '1');
   assert.equal(await page.locator('.node .ready-tag').count(), 1);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
+  assert.match(await card(3).getAttribute('aria-label'), /In progress/);
+  assert.equal(await animation(3), 'issue-in-progress');
+  assert.equal(await animation(1), 'none');
+  assert.equal(await animation(5), 'none');
+  const prGlyph = await statusIcon(5).locator('path').getAttribute('d');
+
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  assert.equal(await animation(3), 'none');
+  assert.equal(await statusIcon(3).isVisible(), true);
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
 
   updated = true;
   await new Promise((resolve) => setTimeout(resolve, 1100));
@@ -149,6 +162,11 @@ test('ready cards show an accessible badge only while eligible to start', async 
   assert.equal(await readyCards.count(), 1);
   assert.equal(await readyCards.getAttribute('data-issue'), '2');
   assert.equal(await page.locator('.node .ready-tag').count(), 1);
+  assert.match(await card(1).getAttribute('aria-label'), /In progress/);
+  assert.equal(await animation(1), 'issue-in-progress');
+  assert.equal(await animation(3), 'none');
+  assert.equal(await animation(5), 'none');
+  assert.equal(await statusIcon(5).locator('path').getAttribute('d'), prGlyph);
 });
 
 test('given a live board, when membership and dependencies change, then both viewports reflect GitHub and keep local UI state', async (t) => {
