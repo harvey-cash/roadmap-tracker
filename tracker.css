@@ -378,6 +378,21 @@ button {
   line-height: 1.22;
   overflow-wrap: anywhere;
 }
+#tracker .issue-labels {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+#tracker .issue-label {
+  max-width: 100%;
+  padding: 2px 4px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--foreground) 8%, var(--background));
+  color: var(--foreground);
+  font-size: 11px;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
 #tracker .blockers {
   font-size: 11px;
   line-height: 1.35;
