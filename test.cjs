@@ -197,6 +197,11 @@ test('given a wide graph, review holds, external blockers and cycles, when sched
   const { waves } = schedule(many, []);
   assert.equal(waves.length, 40);
   assert.ok(waves.every((wave) => wave.length === 5));
+  for (const limit of [1, 3, 8, 10]) {
+    const wider = schedule(many, [], limit).waves;
+    assert.equal(wider.length, Math.ceil(many.length / limit));
+    assert.equal(wider[0].length, limit);
+  }
   const result = schedule(
     [
       issue(1, [], { status: 'done', reviewRequired: true }),
@@ -368,4 +373,68 @@ test('given a registry write failure, when registration is retried, then only th
   await fs.rmdir(blockedPath);
   assert.equal((await submitRoadmap(origin, target)).status, 201);
   assert.equal((await fetch(board)).status, 200);
+});
+
+test('given shared settings, when edited concurrently, then canonical roadmap overrides remain isolated across restarts', async (t) => {
+  const dir = await fs.mkdtemp(join(tmpdir(), 'roadmap-settings-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const options = { cacheDir: dir, read: async (roadmap) => snapshot(roadmap, [issue(1)]) };
+  const origin = await start(t, options);
+  const canonical = '/settings' + query(285);
+  const alias = '/settings?' + new URLSearchParams({ roadmap: roadmapUrl(285).toUpperCase() + '/' });
+  const get = (base, number) => fetch(base + '/settings' + query(number)).then((response) => response.json());
+  const patch = (scope, value, path = canonical, headers = {}) => fetch(origin + path, {
+    method: 'POST',
+    headers: { Origin: origin, 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify({ name: 'maxIssuesPerWave', scope, value }),
+  });
+  const waveSetting = (trackerDefault, override = null) => ({
+    trackerDefault, override, effective: override ?? trackerDefault,
+  });
+
+  assert.deepEqual(await get(origin, 285), { roadmap: roadmapUrl(285), maxIssuesPerWave: waveSetting(5) });
+  const before = await waitForSnapshot(origin, 285, (data) => data.roadmap && !data.refreshing);
+  assert.equal(before.waveLimit, 5);
+  for (const value of [0, 11, 1.5, '8'])
+    assert.equal((await patch('roadmap', value)).status, 400);
+  assert.equal((await patch('tracker', null)).status, 400);
+  assert.equal((await patch('issue', 8)).status, 400);
+  assert.equal((await patch('roadmap', 8, '/settings?roadmap=https://github.com/example/demo/issues/17')).status, 404);
+  assert.equal((await patch('roadmap', 8, canonical, { Origin: 'https://other.example' })).status, 403);
+  assert.equal((await patch('roadmap', 8, canonical, { 'Sec-Fetch-Site': 'same-site' })).status, 403);
+  assert.equal((await patch('roadmap', 8, canonical, { 'Content-Type': 'text/plain' })).status, 415);
+  assert.equal((await patch('roadmap', '8'.repeat(2048))).status, 413);
+
+  const responses = await Promise.all([
+    patch('tracker', 3),
+    patch('roadmap', 8, alias),
+    patch('roadmap', 1, '/settings' + query(282)),
+  ]);
+  assert.ok(responses.every((response) => response.ok));
+  assert.equal((await responses[1].json()).roadmap, roadmapUrl(285));
+  const settingsFile = join(dir, 'settings.json');
+  const saved = await fs.readFile(settingsFile, 'utf8');
+  assert.deepEqual(JSON.parse(saved), {
+    defaults: { maxIssuesPerWave: 3 },
+    overrides: {
+      [roadmapUrl(285)]: { maxIssuesPerWave: 8 },
+      [roadmapUrl(282)]: { maxIssuesPerWave: 1 },
+    },
+  });
+  const after = await (await fetch(origin + '/snapshot' + query(285) + '&version=' + before.version)).json();
+  assert.equal(after.roadmap, undefined);
+  assert.equal(after.version, before.version);
+  assert.equal(after.waveLimit, 8);
+
+  await fs.mkdir(settingsFile + '.tmp');
+  assert.equal((await patch('roadmap', null, alias)).status, 503);
+  assert.deepEqual((await get(origin, 285)).maxIssuesPerWave, waveSetting(3, 8));
+  assert.equal(await fs.readFile(settingsFile, 'utf8'), saved);
+  await fs.rmdir(settingsFile + '.tmp');
+  assert.deepEqual((await (await patch('roadmap', null, alias)).json()).maxIssuesPerWave, waveSetting(3));
+
+  const restarted = await start(t, options);
+  assert.deepEqual((await get(restarted, 285)).maxIssuesPerWave, waveSetting(3));
+  assert.deepEqual((await get(restarted, 282)).maxIssuesPerWave, waveSetting(3, 1));
+  assert.deepEqual((await get(restarted, 123)).maxIssuesPerWave, waveSetting(3));
 });

@@ -4,6 +4,8 @@ const { join, resolve } = require('node:path');
 const { createHash } = require('node:crypto');
 const github = require('./github.cjs');
 const { loadRegistrations, loadRoadmaps, parseIssueUrl } = require('./roadmaps.cjs');
+const { openSettings } = require('./settings.cjs');
+const { definitions, isSettingValue } = require('./settings.mjs');
 
 const cacheLimit = 12;
 const refreshLimit = 2;
@@ -14,10 +16,32 @@ const files = new Map([
   ['/tracker.css', ['tracker.css', 'text/css']],
   ['/tracker.mjs', ['tracker.mjs', 'text/javascript']],
   ['/waves.mjs', ['waves.mjs', 'text/javascript']],
+  ['/settings.mjs', ['settings.mjs', 'text/javascript']],
 ]);
 
 function version(body) {
   return createHash('sha256').update(body).digest('hex');
+}
+
+function sameOrigin(req) {
+  const { host, origin, 'sec-fetch-site': fetchSite } = req.headers;
+  return ['http://' + host, 'https://' + host].includes(origin) &&
+    (!fetchSite || fetchSite === 'same-origin');
+}
+
+async function readJson(req) {
+  const chunks = [];
+  let bytes = 0;
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+    bytes += chunk.length;
+    if (bytes > 2048) return [413];
+    chunks.push(chunk);
+  }
+  try {
+    return [200, JSON.parse(Buffer.concat(chunks).toString('utf8'))];
+  } catch {
+    return [400];
+  }
 }
 
 function service({
@@ -42,6 +66,7 @@ function service({
     repo?.visibility === 'PUBLIC' || allowed.has(repo?.nameWithOwner?.toLowerCase());
   const registryFile = join(cacheDir, 'roadmaps.json');
   const registrations = loadRegistrations(registryFile);
+  const settings = openSettings(join(cacheDir, 'settings.json'));
   for (const [url, roadmap] of registrations)
     if (!registry.has(url) && (!roadmap.restricted || allowed.has(roadmap.repository)))
       registry.set(url, roadmap);
@@ -84,27 +109,14 @@ function service({
   }
 
   async function registrationResponse(req) {
-    const requestHost = req.headers.host;
-    if (
-      !['http://' + requestHost, 'https://' + requestHost].includes(req.headers.origin) ||
-      (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin')
-    )
+    if (!sameOrigin(req))
       return [403, { error: 'Open the tracker directly to add a roadmap.' }];
     if (req.headers['content-type'] !== 'application/json')
       return [415, { error: 'Send the roadmap URL as JSON.' }];
-    const chunks = [];
-    let bytes = 0;
-    for await (const chunk of req.iterator({ destroyOnReturn: false })) {
-      bytes += chunk.length;
-      if (bytes > 2048) return [413, { error: 'The roadmap submission is too long.' }];
-      chunks.push(chunk);
-    }
-    let value;
-    try {
-      value = JSON.parse(Buffer.concat(chunks).toString('utf8'))?.url;
-    } catch {
-      return [400, { error: 'Send a valid roadmap URL in the JSON request.' }];
-    }
+    const [status, data] = await readJson(req);
+    if (status === 413) return [413, { error: 'The roadmap submission is too long.' }];
+    if (status === 400) return [400, { error: 'Send a valid roadmap URL in the JSON request.' }];
+    const value = data?.url;
     const input = typeof value === 'string' ? value.trim().split(/[?#]/, 1)[0] : '';
     if (/^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\//i.test(input))
       return [400, { error: 'Paste a GitHub issue URL instead of a pull request URL.' }];
@@ -123,6 +135,36 @@ function service({
       }),
     };
     return registration.result;
+  }
+
+  const roadmapSettings = (url) => ({
+    roadmap: url,
+    maxIssuesPerWave: settings.get('maxIssuesPerWave', 'roadmap', url),
+  });
+
+  async function settingsResponse(req, url) {
+    if (req.method === 'GET') {
+      if (req.headers['sec-fetch-site'] === 'cross-site') return [403, {}];
+      return [200, roadmapSettings(url)];
+    }
+    if (!sameOrigin(req)) return [403, { error: 'Open the tracker directly to change settings.' }];
+    if (req.headers['content-type'] !== 'application/json')
+      return [415, { error: 'Send the setting as JSON.' }];
+    const [status, data] = await readJson(req);
+    if (status === 413) return [413, { error: 'The settings submission is too long.' }];
+    const { name, scope, value } = data ?? {};
+    const definition = definitions.get(name);
+    const override = scope === 'roadmap';
+    if (!definition || (override ? definition.issueScope !== scope : scope !== 'tracker'))
+      return [400, { error: 'Choose a supported setting and scope.' }];
+    if (!(override && value === null) && !isSettingValue(definition, value))
+      return [400, { error: `Enter a whole number from ${definition.min} to ${definition.max}.` }];
+    try {
+      await settings.save(name, value, override ? url : undefined);
+    } catch {
+      return [503, { error: 'Could not save settings. Ask your operator to check the tracker’s storage, then try again.' }];
+    }
+    return [200, roadmapSettings(url)];
   }
 
   function getState(number) {
@@ -222,7 +264,7 @@ function service({
         res.writeHead(status, { 'Content-Type': 'application/json' });
         return res.end(JSON.stringify(body));
       }
-      if (req.method !== 'GET') {
+      if (req.method !== 'GET' && !(req.method === 'POST' && url.pathname === '/settings')) {
         res.writeHead(405);
         return res.end();
       }
@@ -233,10 +275,16 @@ function service({
       const values = url.searchParams.getAll('roadmap');
       const selected = values.length === 0 ? defaultRoadmap : parseIssueUrl(values[0]);
       const number = selected?.url;
-      if (['/', '/snapshot'].includes(url.pathname) &&
+      if (['/', '/snapshot', '/settings'].includes(url.pathname) &&
           (values.length > 1 || !registry.has(number))) {
         res.writeHead(404, { 'Content-Type': 'application/json' });
-        return res.end(JSON.stringify({ warning: 'This roadmap is not configured' }));
+        const key = url.pathname === '/settings' ? 'error' : 'warning';
+        return res.end(JSON.stringify({ [key]: 'This roadmap is not configured' }));
+      }
+      if (url.pathname === '/settings') {
+        const [status, body] = await settingsResponse(req, number);
+        res.writeHead(status, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify(body));
       }
       const asset = files.get(url.pathname);
       if (asset) {
@@ -279,6 +327,7 @@ function service({
         version: snapshot?.version,
         warning: state.warning,
         refreshing,
+        waveLimit: settings.get('maxIssuesPerWave', 'roadmap', number).effective,
       });
       if (snapshot && url.searchParams.get('version') !== snapshot.version)
         return res.end(meta.slice(0, -1) + ',"roadmap":' + snapshot.body + '}');

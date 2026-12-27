@@ -19,6 +19,12 @@ up to 12 initial boards by separating their URLs with whitespace in
 **Add roadmap** and paste a GitHub issue URL. The tracker opens the board and
 saves the registration in `roadmaps.json` under `TRACKER_CACHE`.
 
+Open **Settings** to set the tracker-wide maximum issues per wave or override
+it for the current roadmap. The default is 5 and either value can be set to a
+whole number from 1 to 10. Clear the roadmap override to inherit the shared
+default. Settings are saved in `settings.json` under `TRACKER_CACHE` and
+shared by everyone who can reach the tracker.
+
 Add work as native GitHub sub-issues of a roadmap parent. Use **Blocked by** to
 define order. The optional `in-progress` and `human-review-required` labels
 mark work in progress and outstanding human approval. The tracker reads GitHub

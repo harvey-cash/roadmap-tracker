@@ -278,3 +278,98 @@ test('given the add-roadmap form, when a URL is submitted, then errors keep the 
   await page.getByRole('heading', { name: 'Roadmap 285' }).waitFor();
   assert.equal(await nav.getByRole('link').count(), 2);
 });
+
+test('given settings, when the wave limit changes, then scheduled and held cards follow the effective value', async (t) => {
+  const dir = await fs.mkdtemp(join(tmpdir(), 'roadmap-browser-settings-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const ready = Array.from({ length: 8 }, (_, i) => makeIssue(i + 1));
+  const held = Array.from({ length: 8 }, (_, i) => makeIssue(11 + i, [11 + ((i + 1) % 8)]));
+  const server = service({
+    roadmaps: ['https://github.com/example/demo/issues/285', 'https://github.com/example/other/issues/282'],
+    cacheDir: dir,
+    read: async ({ number, path }) => ({
+      number, path, title: 'Roadmap ' + number, issues: [...ready, makeIssue(9, [1, 8]), ...held], external: [],
+    }),
+  });
+  await new Promise((resolve) => server.listen(0, 'localhost', resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const origin = 'http://localhost:' + server.address().port;
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  page.setDefaultTimeout(10000);
+  await page.goto(origin);
+  await page.getByText('3 waves · 17 issues · Max 5 per wave').waitFor();
+
+  const other = await browser.newPage();
+  other.setDefaultTimeout(10000);
+  await other.clock.install();
+  await other.goto(origin + '/?' + new URLSearchParams({ roadmap: 'https://github.com/example/other/issues/282' }));
+  await other.getByText('3 waves · 17 issues · Max 5 per wave').waitFor();
+
+  const panel = page.getByRole('dialog', { name: 'Settings' });
+  const openSettings = () => page.getByRole('button', { name: 'Settings' }).click();
+  const closeSettings = () => panel.getByRole('button', { name: 'Close' }).click();
+  const defaultInput = panel.getByLabel('Default maximum issues per wave');
+  const overrideInput = panel.getByLabel('Roadmap maximum issues per wave');
+  const clear = panel.getByRole('button', { name: 'Clear override' });
+  const firstWave = page.locator('[data-wave="1"] .node');
+  const heldRows = page.locator('[data-wave="unscheduled"]');
+
+  await openSettings();
+  await panel.getByText('Inherited from tracker default (5).').waitFor();
+  assert.equal(await defaultInput.inputValue(), '5');
+  assert.equal(await clear.isDisabled(), true);
+  await overrideInput.fill('8');
+  await panel.getByRole('button', { name: 'Save override' }).click();
+  await panel.getByText('Roadmap override in use (8).').waitFor();
+  await closeSettings();
+  await page.getByText('2 waves · 17 issues · Max 8 per wave').waitFor();
+  assert.equal(await firstWave.count(), 8);
+  assert.equal(await heldRows.count(), 1);
+  assert.equal(await heldRows.locator('.node').count(), 8);
+  assert.equal(await page.locator('[data-from="1"][data-to="9"]').count(), 1);
+  assert.equal(await page.locator('[data-from="8"][data-to="9"]').count(), 1);
+
+  for (const width of [1280, 375]) {
+    await page.setViewportSize({ width, height: 800 });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+    for (const cards of [firstWave, heldRows.locator('.node')]) {
+      const distinct = await cards.evaluateAll((nodes) => {
+        const boxes = nodes.map((node) => node.getBoundingClientRect());
+        return boxes.every((a, i) => a.width > 0 && boxes.slice(i + 1).every((b) =>
+          a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top,
+        ));
+      });
+      assert.equal(distinct, true);
+    }
+  }
+
+  await page.reload();
+  await page.getByText('2 waves · 17 issues · Max 8 per wave').waitFor();
+  await openSettings();
+  await panel.getByText('Roadmap override in use (8).').waitFor();
+  assert.equal(await overrideInput.inputValue(), '8');
+  await defaultInput.fill('3');
+  await panel.getByRole('button', { name: 'Save default' }).click();
+  await panel.getByText('Settings saved.').waitFor();
+  assert.equal(await overrideInput.inputValue(), '8');
+  await closeSettings();
+  await page.getByText('2 waves · 17 issues · Max 8 per wave').waitFor();
+
+  const poll = other.waitForResponse((response) => new URL(response.url()).searchParams.has('version'));
+  await other.clock.fastForward(60000);
+  const unchanged = await (await poll).json();
+  assert.equal(unchanged.roadmap, undefined);
+  assert.equal(unchanged.waveLimit, 3);
+  await other.getByText('4 waves · 17 issues · Max 3 per wave').waitFor();
+
+  await openSettings();
+  await clear.click();
+  await panel.getByText('Inherited from tracker default (3).').waitFor();
+  assert.equal(await overrideInput.inputValue(), '');
+  await closeSettings();
+  await page.getByText('4 waves · 17 issues · Max 3 per wave').waitFor();
+  assert.equal(await firstWave.count(), 3);
+  assert.equal(await heldRows.count(), 3);
+});

@@ -12,8 +12,9 @@
       <div class="roadmap-bar">
         <nav id="roadmaps" aria-label="Tracked roadmaps" hidden></nav>
         <button type="button" class="close" id="add-roadmap">Add roadmap</button>
+        <button type="button" class="close" id="open-settings">Settings</button>
       </div>
-      <dialog id="roadmap-dialog" aria-labelledby="roadmap-dialog-title">
+      <dialog id="roadmap-dialog" class="tracker-dialog" aria-labelledby="roadmap-dialog-title">
         <h2 id="roadmap-dialog-title">Add roadmap</h2>
         <form id="roadmap-form">
           <label for="roadmap-url">GitHub issue URL</label>
@@ -24,6 +25,36 @@
             <button type="submit" class="close" id="save-roadmap">Add roadmap</button>
           </div>
         </form>
+      </dialog>
+      <dialog id="settings-dialog" class="tracker-dialog" aria-labelledby="settings-title">
+        <h2 id="settings-title">Settings</h2>
+        <p id="wave-range"></p>
+        <form id="tracker-default-form">
+          <fieldset disabled>
+            <legend>Tracker</legend>
+            <label for="tracker-wave-limit">Default maximum issues per wave</label>
+            <div class="settings-controls">
+              <input id="tracker-wave-limit" type="number" required aria-describedby="wave-range" />
+              <button class="close" type="submit">Save default</button>
+            </div>
+          </fieldset>
+        </form>
+        <form id="roadmap-override-form">
+          <fieldset disabled>
+            <legend id="settings-roadmap">This roadmap</legend>
+            <label for="roadmap-wave-limit">Roadmap maximum issues per wave</label>
+            <p id="wave-inheritance"></p>
+            <div class="settings-controls">
+              <input id="roadmap-wave-limit" type="number" required aria-describedby="wave-range wave-inheritance" />
+              <button class="close" type="submit">Save override</button>
+              <button class="close" type="button" id="clear-override" disabled>Clear override</button>
+            </div>
+          </fieldset>
+        </form>
+        <p id="settings-status" role="status"></p>
+        <div class="roadmap-actions">
+          <button type="button" class="close" id="close-settings" autofocus>Close</button>
+        </div>
       </dialog>
       <p id="sync" role="status">Checking GitHub…</p>
       <div id="content"></div>

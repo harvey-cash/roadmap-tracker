@@ -1,10 +1,10 @@
-export const waveLimit = 5;
+import { maxIssuesPerWave } from './settings.mjs';
 
 export function isWaveComplete(cards) {
   return cards.length > 0 && cards.every((issue) => issue.closed === true);
 }
 
-export function schedule(issues, external) {
+export function schedule(issues, external, waveLimit = maxIssuesPerWave.initial) {
   const byId = new Map(
     issues.map((issue) => [
       issue.id,
