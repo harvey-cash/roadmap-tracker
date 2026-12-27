@@ -88,6 +88,41 @@ On a Linux host with systemd, use the [example user service](deploy/roadmap-trac
    For startup before login, enable lingering for the service account with
    `loginctl enable-linger` if your host allows it.
 
+### Optional GitHub operator sign-in
+
+The tracker can verify a signed-in GitHub operator's authorization for a
+repository. This does not enable a merge action. Board reads continue to use
+the existing GitHub CLI identity.
+
+1. Register a [GitHub App](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app)
+   with the callback `https://TRACKER-HOST/github-auth/callback`. Enable
+   expiring user access tokens. Give it repository **Contents: Read and write**
+   for eventual merges and install it on only the selected repositories.
+   This authorization check uses the default Metadata read permission.
+2. Set these variables in the tracker's server environment. Match the host
+   and any non-default port in `TRACKER_HOST` to the HTTPS origin.
+
+   ```sh
+   TRACKER_GITHUB_AUTH_ORIGIN=https://TRACKER-HOST
+   TRACKER_GITHUB_AUTH_CLIENT_ID=APP_CLIENT_ID
+   TRACKER_GITHUB_AUTH_CLIENT_SECRET=APP_CLIENT_SECRET
+   TRACKER_GITHUB_AUTH_OPERATORS='{"OWNER/REPO":[12345678]}'
+   ```
+
+   The policy maps each repository to the numeric GitHub IDs of its authorized
+   operators. Look up an operator with `gh api users/LOGIN --jq .id`. Keep the
+   client secret in the server's private environment file.
+3. On an enabled board, select **Sign in with GitHub**. The tracker checks that
+   the user is allowlisted, the app installation can write contents, and the
+   user has push permission in that repository. A GitHub account with access
+   to the board can still have read-only authorization. GitHub branch rules
+   will apply to any future merge.
+
+Sessions store the user token in server memory and end at sign-out, token
+expiration, or a tracker restart. The tracker requests a new login after
+GitHub rejects a revoked token. Leave the four variables unset to keep
+operator sign-in disabled.
+
 ## Contribute
 
 Use Node 24 and Corepack. Run the tests before submitting changes.
