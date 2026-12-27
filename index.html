@@ -9,7 +9,22 @@
   </head>
   <body>
     <main id="tracker">
-      <nav id="roadmaps" aria-label="Tracked roadmaps" hidden></nav>
+      <div class="roadmap-bar">
+        <nav id="roadmaps" aria-label="Tracked roadmaps" hidden></nav>
+        <button type="button" class="close" id="add-roadmap">Add roadmap</button>
+      </div>
+      <dialog id="roadmap-dialog" aria-labelledby="roadmap-dialog-title">
+        <h2 id="roadmap-dialog-title">Add roadmap</h2>
+        <form id="roadmap-form">
+          <label for="roadmap-url">GitHub issue URL</label>
+          <input id="roadmap-url" type="url" name="url" required maxlength="512" autofocus />
+          <p id="roadmap-error" class="warning" role="alert"></p>
+          <div class="roadmap-actions">
+            <button type="button" class="close" id="cancel-roadmap">Cancel</button>
+            <button type="submit" class="close" id="save-roadmap">Add roadmap</button>
+          </div>
+        </form>
+      </dialog>
       <p id="sync" role="status">Checking GitHub…</p>
       <div id="content"></div>
     </main>

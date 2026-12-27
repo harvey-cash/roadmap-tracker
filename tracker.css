@@ -477,15 +477,62 @@ button {
   }
 }
 
-#roadmaps {
+.roadmap-bar {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px 16px;
   margin-block-end: 1rem;
 }
 
-#roadmaps a {
-  display: inline-block;
-  margin-inline-end: 1rem;
+#roadmaps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  overflow-wrap: anywhere;
 }
 
 #roadmaps a[aria-current='page'] {
   font-weight: 700;
+}
+
+#roadmap-dialog {
+  width: min(28rem, calc(100% - 32px));
+  padding: 20px;
+  background: var(--popover);
+  color: var(--popover-foreground);
+  border: 1px solid var(--fine);
+  border-radius: 8px;
+}
+
+#roadmap-dialog::backdrop {
+  background: rgb(0 0 0 / 45%);
+}
+
+#roadmap-dialog h2 {
+  margin: 0 0 1rem;
+  font-size: 18px;
+}
+
+#roadmap-url {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  padding: 6px 8px;
+  font: inherit;
+}
+
+#roadmap-error {
+  margin: 0;
+}
+
+#roadmap-error:not(:empty) {
+  margin-top: 8px;
+}
+
+.roadmap-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 1rem;
 }

@@ -13,9 +13,11 @@ that will run the server. Start it with one or more parent issue URLs.
 TRACKER_ROADMAPS='https://github.com/OWNER/REPO/issues/123' node server.cjs
 ```
 
-Open [localhost:4285](http://localhost:4285). The first URL is the default. The
-navigation lets you switch between configured boards. Register up to 12
-roadmaps by separating their URLs with whitespace in `TRACKER_ROADMAPS`.
+Open [localhost:4285](http://localhost:4285). The first URL is the default. Set
+up to 12 initial boards by separating their URLs with whitespace in
+`TRACKER_ROADMAPS`. To add a board while the tracker is running, select
+**Add roadmap** and paste a GitHub issue URL. The tracker opens the board and
+saves the registration in `roadmaps.json` under `TRACKER_CACHE`.
 
 Add work as native GitHub sub-issues of a roadmap parent. Use **Blocked by** to
 define order. The optional `in-progress` and `human-review-required` labels
@@ -32,13 +34,21 @@ the last complete snapshot when GitHub is unavailable.
 Run `node server.cjs` under a service account and expose its loopback listener
 through a private proxy such as Tailscale Serve. Set `TRACKER_HOST` to the
 proxy's exact Host value, including the port if applicable. Configure the
-proxy's audience to match the audience for every registered roadmap. Anyone
-with access to the tracker can see the issue metadata its server account
-retrieves, including related issues from other repositories.
+proxy's audience to match the audiences for the configured boards and their
+links. Everyone who can reach the tracker can add and view shared boards.
+
+Pasted issues can come from public repositories. For private or internal
+repositories, configure the repository in `TRACKER_ALLOWED_REPOSITORIES` or
+include a board from it in `TRACKER_ROADMAPS`. The server GitHub account must
+also be able to read the issue. Boards added through the tracker show linked
+items only from public repositories or repositories authorized by these
+settings.
 
 - `TRACKER_PORT` defaults to `4285`.
 - `TRACKER_CACHE` defaults to `roadmap-cache/` in this checkout. Point it to a
   persistent, service-owned directory.
+- `TRACKER_ALLOWED_REPOSITORIES` is a whitespace-separated list of
+  `OWNER/REPO` names whose issue data may be shared with the tracker audience.
 - `TRACKER_GH` overrides the path to `gh`.
 
 On a Linux host with systemd, use the [example user service](deploy/roadmap-tracker.service).
