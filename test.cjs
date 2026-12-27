@@ -735,3 +735,262 @@ test('given shared settings, when edited concurrently, then canonical roadmap ov
   assert.deepEqual((await get(restarted, 282)).maxIssuesPerWave, waveSetting(3, 1));
   assert.deepEqual((await get(restarted, 123)).maxIssuesPerWave, waveSetting(3));
 });
+
+test('GitHub operator authorization is optional and read-only by default', async (t) => {
+  const { authConfig } = require('./github-auth.cjs');
+  assert.equal(authConfig({}), null);
+  assert.throws(() => authConfig({ TRACKER_GITHUB_AUTH_CLIENT_ID: 'only-one-setting' }), /Configure all/);
+  const options = {
+    TRACKER_GITHUB_AUTH_CLIENT_ID: 'fixture-app',
+    TRACKER_GITHUB_AUTH_CLIENT_SECRET: 'fixture-secret',
+    TRACKER_GITHUB_AUTH_ORIGIN: 'https://tracker.example',
+    TRACKER_GITHUB_AUTH_OPERATORS: '{"example/demo":[42]}',
+  };
+  assert.throws(() => authConfig({ ...options, TRACKER_GITHUB_AUTH_ORIGIN: 'http://tracker.example' }), /HTTPS/);
+  assert.throws(() => authConfig({ ...options, TRACKER_GITHUB_AUTH_OPERATORS: '{"example/demo":["login"]}' }), /account IDs/);
+  const origin = await start(t);
+  assert.equal((await fetch(origin + '/')).status, 200);
+  assert.deepEqual(
+    await fetch(origin + '/github-auth/status').then((response) => response.json()),
+    { available: false, login: null, authorized: false },
+  );
+  for (const endpoint of ['start', 'sign-out']) {
+    assert.equal((await fetch(origin + '/github-auth/' + endpoint, { method: 'POST' })).status, 404);
+  }
+});
+
+test('GitHub App user OAuth binds merge authorization to the browser, approved account, and live repository access', async (t) => {
+  const http = require('node:http');
+  const { authConfig, createGitHubAuth } = require('./github-auth.cjs');
+  const origin = 'https://tracker.example';
+  const config = authConfig({
+    TRACKER_GITHUB_AUTH_CLIENT_ID: 'fixture-app',
+    TRACKER_GITHUB_AUTH_CLIENT_SECRET: 'fixture-secret',
+    TRACKER_GITHUB_AUTH_ORIGIN: origin,
+    TRACKER_GITHUB_AUTH_OPERATORS: '{"example/demo":[42],"example/other":[51]}',
+  });
+  const appUserToken = 'ghu_example_fixture';
+  const otherUserToken = 'ghu_other_fixture';
+  let clock = 1000000000;
+  let contents = 'write';
+  let push = true;
+  let revoked = false;
+  let exchange;
+  let pausedExchange;
+  let requests = 0;
+  const auth = createGitHubAuth(config, {
+    now: () => clock,
+    fetch: async (url, request) => {
+      assert.equal(request.redirect, 'error');
+      const path = new URL(url).pathname;
+      requests++;
+      if (path === '/login/oauth/access_token') {
+        assert.equal(url, 'https://github.com/login/oauth/access_token');
+        assert.equal(request.method, 'POST');
+        exchange = Object.fromEntries(request.body);
+        if (pausedExchange) {
+          const { entered, resume } = pausedExchange;
+          pausedExchange = null;
+          entered.resolve();
+          await resume.promise;
+        }
+        return Response.json({
+          access_token: exchange.code === 'other-code' ? otherUserToken : appUserToken,
+          expires_in: 120,
+          refresh_token: 'never-store-this-refresh-token',
+          token_type: 'bearer',
+        });
+      }
+      assert.equal(new URL(url).origin, 'https://api.github.com');
+      assert.match(request.headers.Authorization, /^Bearer ghu_(example|other)_fixture$/);
+      if (revoked) return Response.json({}, { status: 401 });
+      if (path === '/user') {
+        const approved = request.headers.Authorization === 'Bearer ' + appUserToken;
+        return Response.json({ id: approved ? 42 : 51, login: approved ? 'approved-user' : 'other-user' });
+      }
+      if (path === '/user/installations') {
+        return Response.json({ installations: [{
+          id: 90,
+          account: { login: 'example' },
+          permissions: { contents },
+          suspended_at: null,
+        }] });
+      }
+      assert.equal(path, '/user/installations/90/repositories');
+      return Response.json({ repositories: [
+        { full_name: 'example/demo', permissions: { push }, archived: false },
+        { full_name: 'example/unlisted', permissions: { push: true }, archived: false },
+      ] });
+    },
+  });
+  const local = await start(t, { githubAuth: auth, host: 'tracker.example' });
+  const request = (path, options = {}) => new Promise((resolve, reject) => {
+    // Drive the service as a reverse proxy preserving the external HTTPS Host.
+    const client = http.request(local + '/github-auth/' + path, {
+      ...options,
+      headers: { Host: 'tracker.example', ...options.headers },
+    }, async (response) => {
+      try {
+        const headers = new Headers();
+        for (let i = 0; i < response.rawHeaders.length; i += 2)
+          headers.append(response.rawHeaders[i], response.rawHeaders[i + 1]);
+        const body = await Array.fromAsync(response);
+        resolve(new Response(Buffer.concat(body), { status: response.statusCode, headers }));
+      } catch (error) {
+        reject(error);
+      }
+    });
+    client.on('error', reject).end();
+  });
+  const browserHeaders = { Origin: origin, 'Sec-Fetch-Site': 'same-origin' };
+  const startLogin = (headers = browserHeaders) => request('start', { method: 'POST', headers });
+  const callback = (state, cookie, code = 'owner-code') => request(
+    'callback?' + new URLSearchParams({ state, code }),
+    { headers: { Cookie: cookie, 'Sec-Fetch-Site': 'cross-site' } },
+  );
+  const getCookie = (response, name) => response.headers.getSetCookie()
+    .find((value) => value.startsWith(name + '='))?.split(';')[0];
+  const getStatus = (cookie = '', number = 285) => request('status' + query(number), {
+    headers: { Cookie: cookie, 'Sec-Fetch-Site': 'same-origin' },
+  });
+  const sessionName = '__Host-tracker-github-session';
+  const flowName = '__Host-tracker-github-flow';
+  const begin = async (cookie = '') => {
+    const start = await startLogin({ ...browserHeaders, Cookie: cookie });
+    assert.equal(start.status, 200);
+    const rawCookie = start.headers.getSetCookie()[0];
+    assert.match(rawCookie, /Path=\/; Secure; HttpOnly; SameSite=Lax; Max-Age=300/);
+    const flow = getCookie(start, flowName);
+    assert.ok(flow);
+    const authorize = new URL((await start.json()).authorize);
+    assert.equal(authorize.origin + authorize.pathname, 'https://github.com/login/oauth/authorize');
+    assert.equal(authorize.searchParams.get('redirect_uri'), origin + '/github-auth/callback');
+    assert.equal(authorize.searchParams.get('scope'), 'offline_access');
+    assert.equal(authorize.searchParams.get('code_challenge_method'), 'S256');
+    assert.notEqual(authorize.searchParams.get('state'), flow.split('=')[1]);
+    return { flow, state: authorize.searchParams.get('state'), proof: authorize.searchParams.get('code_challenge') };
+  };
+  const login = async (code = 'owner-code') => {
+    const { flow, state, proof } = await begin();
+    const result = await callback(state, flow, code);
+    assert.equal(result.status, 303);
+    assert.equal(result.headers.get('Referrer-Policy'), 'no-referrer');
+    assert.equal(result.headers.get('Cache-Control'), 'no-store');
+    assert.deepEqual(exchange, {
+      client_id: 'fixture-app',
+      client_secret: 'fixture-secret',
+      code,
+      redirect_uri: origin + '/github-auth/callback',
+      code_verifier: exchange.code_verifier,
+    });
+    assert.equal(createHash('sha256').update(exchange.code_verifier).digest('base64url'), proof);
+    assert.notEqual(exchange.code_verifier, state);
+    assert.equal(result.headers.get('location').includes('github-auth=failed'), code === 'other-code');
+    assert.doesNotMatch(result.headers.getSetCookie().join(' '), /ghu_|never-store|fixture-secret/);
+    const replayed = await callback(state, flow, code);
+    assert.equal(getCookie(replayed, sessionName), undefined);
+    return getCookie(result, sessionName);
+  };
+
+  assert.equal((await startLogin({ Origin: 'https://other.example' })).status, 403);
+  assert.equal((await startLogin({ ...browserHeaders, 'Sec-Fetch-Site': 'same-site' })).status, 403);
+  assert.equal((await request('start', { method: 'POST', headers: { Origin: origin, Host: 'localhost:1234' } })).status, 403);
+  assert.equal((await request('start')).status, 405);
+  assert.equal((await (await getStatus()).json()).authorized, false);
+  assert.equal(requests, 0);
+
+  const wrong = await begin();
+  const otherBrowser = await begin();
+  assert.equal(getCookie(await callback(wrong.state, otherBrowser.flow), sessionName), undefined);
+  assert.equal(getCookie(await callback(wrong.state, ''), sessionName), undefined);
+  assert.equal(requests, 0);
+  clock += 301000;
+  assert.equal(getCookie(await callback(wrong.state, wrong.flow), sessionName), undefined);
+  assert.equal(requests, 0);
+
+  assert.equal(await login('other-code'), undefined);
+  const session = await login();
+  assert.ok(session);
+  assert.deepEqual(await (await getStatus(session)).json(), {
+    available: true, login: 'approved-user', authorized: true, unavailable: false,
+  });
+  assert.equal((await (await getStatus(session, 282)).json()).authorized, false);
+  const mergeRequest = { method: 'POST', headers: {
+    host: 'tracker.example', origin, cookie: session, 'sec-fetch-site': 'same-origin',
+  } };
+  assert.deepEqual(await auth.authorizeMerge(mergeRequest, 'Example/Demo'), {
+    userId: 42, login: 'approved-user', token: appUserToken,
+  });
+  assert.equal(await auth.authorizeMerge(mergeRequest, 'example/unlisted'), null);
+  assert.equal(await auth.authorizeMerge({ ...mergeRequest, method: 'GET' }, 'example/demo'), null);
+  assert.equal(await auth.authorizeMerge({ ...mergeRequest, headers: {
+    ...mergeRequest.headers, origin: 'https://other.example',
+  } }, 'example/demo'), null);
+  push = false;
+  assert.equal(await auth.authorizeMerge(mergeRequest, 'example/demo'), null);
+  push = true;
+  contents = 'read';
+  assert.equal(await auth.authorizeMerge(mergeRequest, 'example/demo'), null);
+  contents = 'write';
+  assert.equal((await request('sign-out', { method: 'POST', headers: { Cookie: session } })).status, 403);
+  assert.equal((await (await getStatus(session)).json()).authorized, true);
+  const logout = await request('sign-out', { method: 'POST', headers: { ...browserHeaders, Cookie: session } });
+  assert.equal(logout.status, 200);
+  assert.equal(getCookie(logout, sessionName), sessionName + '=');
+  assert.equal(await auth.authorizeMerge(mergeRequest, 'example/demo'), null);
+
+  const expired = await login();
+  clock += 121000;
+  assert.equal((await (await getStatus(expired)).json()).login, null);
+  const live = await login();
+  revoked = true;
+  const rejected = await getStatus(live);
+  assert.deepEqual(await rejected.json(), { available: true, login: null, authorized: false, unavailable: false });
+  assert.equal(getCookie(rejected, sessionName), sessionName + '=');
+  revoked = false;
+  assert.equal((await (await getStatus(live)).json()).login, null);
+
+  async function withCallbackInFlight(whilePending) {
+    const flow = await begin();
+    const entered = Promise.withResolvers();
+    const resume = Promise.withResolvers();
+    pausedExchange = { entered, resume };
+    const pending = callback(flow.state, flow.flow);
+    try {
+      await Promise.race([entered.promise, pending.then(() => {
+        throw Error('Callback returned before beginning the exchange');
+      })]);
+      await whilePending(flow);
+    } finally {
+      resume.resolve();
+      await pending;
+    }
+    return pending;
+  }
+
+  const claimed = await withCallbackInFlight(async ({ flow, state }) => {
+    const replayed = await callback(state, flow);
+    assert.deepEqual(replayed.headers.getSetCookie(), []);
+    assert.match(replayed.headers.get('location'), /github-auth=failed/);
+  });
+  assert.ok(getCookie(claimed, sessionName));
+
+  const canceled = await withCallbackInFlight(async ({ flow }) => {
+    const logout = await request('sign-out', { method: 'POST', headers: { ...browserHeaders, Cookie: flow } });
+    assert.equal(logout.status, 200);
+    assert.equal(getCookie(logout, flowName), flowName + '=');
+  });
+  assert.deepEqual(canceled.headers.getSetCookie(), []);
+  assert.equal((await (await getStatus()).json()).authorized, false);
+
+  let replacement;
+  const superseded = await withCallbackInFlight(async ({ flow }) => {
+    replacement = await begin(flow);
+  });
+  assert.deepEqual(superseded.headers.getSetCookie(), []);
+  const latest = await callback(replacement.state, replacement.flow);
+  assert.ok(getCookie(latest, sessionName));
+
+  const outOfTime = await withCallbackInFlight(() => { clock += 301000; });
+  assert.deepEqual(outOfTime.headers.getSetCookie(), []);
+});

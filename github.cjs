@@ -102,10 +102,12 @@ function issueView(issue, repository) {
 }
 
 async function request(query, signal) {
+  const env = { ...process.env, GH_PROMPT_DISABLED: '1' };
+  delete env.TRACKER_GITHUB_AUTH_CLIENT_SECRET;
   const { stdout } = await promisify(execFile)(
     process.env.TRACKER_GH || 'gh',
     ['api', 'graphql', '--hostname', 'github.com', '-f', 'query=' + query],
-    { signal, maxBuffer: 2 * 1024 * 1024, env: { ...process.env, GH_PROMPT_DISABLED: '1' } },
+    { signal, maxBuffer: 2 * 1024 * 1024, env },
   );
   const { data, errors } = JSON.parse(stdout);
   if (!data || errors?.length) throw Error('Incomplete GitHub response');

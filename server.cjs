@@ -8,6 +8,7 @@ const { openSettings } = require('./settings.cjs');
 const { openCodexLauncher, readLauncherConfig } = require('./codex-launcher.cjs');
 const { definitions, isSettingValue, maxIssuesPerWave } = require('./settings.mjs');
 const { schedule } = require('./waves.mjs');
+const { authConfig, createGitHubAuth } = require('./github-auth.cjs');
 
 const cacheLimit = 12;
 const refreshLimit = 2;
@@ -81,6 +82,7 @@ async function readJson(req) {
 function service({
   roadmaps,
   host,
+  githubAuth,
   read = github.read,
   lookupIssue = github.lookupIssue,
   listRepositoryIssues = github.listRepositoryIssues,
@@ -395,6 +397,18 @@ function service({
     }
     try {
       const url = new URL(req.url, 'http://localhost');
+      if (url.pathname.startsWith('/github-auth/')) {
+        const values = url.searchParams.getAll('roadmap');
+        const selected = values.length ? parseIssueUrl(values[0]) : defaultRoadmap;
+        const roadmap = values.length <= 1 && registry.get(selected?.url);
+        if (githubAuth && await githubAuth.handle(req, res, url, roadmap)) return;
+        if (!githubAuth && req.method === 'GET' && url.pathname === '/github-auth/status') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({ available: false, login: null, authorized: false }));
+        }
+        res.writeHead(404);
+        return res.end();
+      }
       if (url.pathname === '/codex-runs' || url.pathname.startsWith('/codex-runs/')) {
         const [status, body] = await codexResponse(req, url.pathname);
         res.writeHead(status, { 'Content-Type': 'application/json' });
@@ -489,11 +503,13 @@ function service({
 if (require.main === module) {
   const port = Number(process.env.TRACKER_PORT || 4285);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw Error('Invalid tracker port');
+  const config = authConfig(process.env);
   service({
     roadmaps: (process.env.TRACKER_ROADMAPS || '').trim().split(/\s+/).filter(Boolean),
     allowedRepositories: (process.env.TRACKER_ALLOWED_REPOSITORIES || '').trim().split(/\s+/).filter(Boolean),
     codex: readLauncherConfig(),
     host: process.env.TRACKER_HOST,
+    githubAuth: config ? createGitHubAuth(config) : undefined,
   }).listen(port, 'localhost');
 }
 module.exports = { service };

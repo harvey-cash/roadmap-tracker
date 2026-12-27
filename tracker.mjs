@@ -1,4 +1,4 @@
-/* global document, location, scrollY, scrollTo, innerHeight, window, ResizeObserver, getComputedStyle */
+/* global document, location, history, scrollY, scrollTo, innerHeight, window, ResizeObserver, getComputedStyle */
 import { isWaveComplete, schedule } from './waves.mjs';
 import { maxIssuesPerWave } from './settings.mjs';
 
@@ -588,6 +588,67 @@ async function showRoadmaps() {
   }
   nav.hidden = false;
 }
+
+const githubSignIn = document.getElementById('github-sign-in');
+const githubSignOut = document.getElementById('github-sign-out');
+const githubAuthStatus = document.getElementById('github-auth-status');
+
+async function githubAuthRequest(path, method = 'GET') {
+  const response = await fetch(boardEndpoint('/github-auth/' + path), {
+    method,
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!response.ok) throw Error('GitHub authorization is unavailable');
+  return response.json();
+}
+
+async function showGitHubAuth() {
+  const page = new URL(location.href);
+  const failed = page.searchParams.has('github-auth');
+  if (failed) {
+    page.searchParams.delete('github-auth');
+    history.replaceState(history.state, '', page);
+  }
+  try {
+    const state = await githubAuthRequest('status');
+    githubSignIn.hidden = !state.available || Boolean(state.login);
+    githubSignOut.hidden = !state.login;
+    if (failed) githubAuthStatus.textContent = 'GitHub sign-in was unsuccessful.';
+    else if (state.login) {
+      const status = state.authorized ? 'authorized for this repository' :
+        state.unavailable ? 'authorization unavailable' : 'read-only on this repository';
+      githubAuthStatus.textContent = 'GitHub · ' + state.login + ' · ' + status;
+    } else githubAuthStatus.textContent = '';
+  } catch {
+    if (failed) githubAuthStatus.textContent = 'GitHub sign-in was unsuccessful.';
+  }
+}
+
+githubSignIn.addEventListener('click', async () => {
+  githubSignIn.disabled = true;
+  try {
+    const { authorize } = await githubAuthRequest('start', 'POST');
+    location.assign(authorize);
+  } catch {
+    githubAuthStatus.textContent = 'Could not start GitHub sign-in. Try again.';
+    githubSignIn.disabled = false;
+  }
+});
+
+githubSignOut.addEventListener('click', async () => {
+  githubSignOut.disabled = true;
+  try {
+    await githubAuthRequest('sign-out', 'POST');
+    githubSignOut.hidden = true;
+    githubAuthStatus.textContent = '';
+    await showGitHubAuth();
+  } catch {
+    githubAuthStatus.textContent = 'Could not sign out of GitHub. Try again.';
+  } finally {
+    githubSignOut.disabled = false;
+  }
+});
+showGitHubAuth();
 
 const dialog = document.getElementById('roadmap-dialog');
 const form = document.getElementById('roadmap-form');
