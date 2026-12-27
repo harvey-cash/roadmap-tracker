@@ -1,0 +1,60 @@
+# Roadmap Tracker
+
+Roadmap Tracker turns GitHub sub-issues and native **Blocked by** links into an
+interactive dependency board. Each registered parent issue has its own board.
+Cards show prerequisites, related pull requests, checks, and approval holds.
+
+## Run locally
+
+Install Node.js 24 and GitHub CLI. Sign in with `gh auth login` as the account
+that will run the server. Start it with one or more parent issue URLs.
+
+```sh
+TRACKER_ROADMAPS='https://github.com/OWNER/REPO/issues/123' node server.cjs
+```
+
+Open [localhost:4285](http://localhost:4285). The first URL is the default. The
+navigation lets you switch between configured boards. Register up to 12
+roadmaps by separating their URLs with whitespace in `TRACKER_ROADMAPS`.
+
+Add work as native GitHub sub-issues of a roadmap parent. Use **Blocked by** to
+define order. The optional `in-progress` and `human-review-required` labels
+mark work in progress and outstanding human approval. The tracker reads GitHub
+and leaves issue changes to GitHub.
+
+Pages refresh roughly once a minute. The server coalesces duplicate refreshes
+and allows two concurrent GitHub reads. Each read has a 40-second deadline and
+a limit of 200 children, 2,000 dependency edges and 50 GitHub calls. It retains
+the last complete snapshot when GitHub is unavailable.
+
+## Run on a server
+
+Run `node server.cjs` under a service account and expose its loopback listener
+through a private proxy such as Tailscale Serve. Set `TRACKER_HOST` to the
+proxy's exact Host value, including the port if applicable. Configure the
+proxy's audience to match the audience for every registered roadmap. Anyone
+with access to the tracker can see the issue metadata its server account
+retrieves, including related issues from other repositories.
+
+- `TRACKER_PORT` defaults to `4285`.
+- `TRACKER_CACHE` defaults to `roadmap-cache/` in this checkout. Point it to a
+  persistent, service-owned directory.
+- `TRACKER_GH` overrides the path to `gh`.
+
+See [the systemd example](deploy/roadmap-tracker.service) for a user service
+with an environment file and a persistent state directory.
+
+## Contribute
+
+Use Node 24 and Corepack. Run the tests before submitting changes.
+
+```sh
+corepack pnpm install --frozen-lockfile
+corepack pnpm exec playwright install chromium
+corepack pnpm test
+```
+
+The tests use fixtures for GitHub responses and Chromium for the interactive
+board. The application has no npm runtime dependencies.
+
+[MIT license](LICENSE)

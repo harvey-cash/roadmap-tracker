@@ -1,0 +1,516 @@
+/* global document, location, scrollY, scrollTo, innerHeight, window, ResizeObserver, getComputedStyle */
+import { schedule, waveLimit } from './waves.mjs';
+
+const roadmap = new URL(location.href).searchParams.get('roadmap');
+const storageKey = 'roadmap-tracker:' + roadmap;
+const content = document.getElementById('content');
+const sync = document.getElementById('sync');
+const labels = {
+  todo: 'Not started',
+  doing: 'In progress',
+  pr: 'In PR',
+  done: 'Complete / merged',
+};
+const glyphs = {
+  todo: 'M5 8a3 3 0 1 0 6 0 3 3 0 1 0-6 0',
+  doing: 'M2 8h2l2-4 3 8 2-4h3',
+  pr: 'M4 4v8m8-1V6a2 2 0 0 0-2-2H8m2-2L8 4l2 2M2.5 4a1.5 1.5 0 1 0 3 0 1.5 1.5 0 1 0-3 0m8 8a1.5 1.5 0 1 0 3 0 1.5 1.5 0 1 0-3 0',
+  done: 'm3 8 3 3 7-7',
+  you: 'M8 2 14 8 8 14 2 8Z',
+  agent: 'M8 2v3m0 6v3M2 8h3m6 0h3M5 5h6v6H5Z',
+};
+function element(tag, parent, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  parent.append(node);
+  return node;
+}
+
+function svg(tag, parent, attrs) {
+  const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
+  parent.append(node);
+  return node;
+}
+
+function link(parent, title, path) {
+  const anchor = element('a', parent, '', title);
+  anchor.href = 'https://github.com' + path;
+  anchor.target = '_blank';
+  anchor.rel = 'noopener noreferrer';
+  return anchor;
+}
+
+function icon(parent, key) {
+  const wrap = element('span', parent, labels[key] ? 'mark' : 'sig ' + key);
+  wrap.dataset.s = key;
+  const shape = svg('svg', wrap, {
+    width: 15,
+    height: 15,
+    viewBox: '0 0 16 16',
+    'aria-hidden': 'true',
+  });
+  svg('path', shape, {
+    d: glyphs[key],
+    fill: 'none',
+    stroke: 'currentColor',
+    'stroke-width': 1.6,
+    'stroke-linecap': 'round',
+    'stroke-linejoin': 'round',
+  });
+  return wrap;
+}
+
+function saved() {
+  try {
+    return JSON.parse(sessionStorage.getItem(storageKey)) || {};
+  } catch {
+    return {};
+  }
+}
+
+let selected = saved().selected ?? null;
+function save() {
+  try {
+    sessionStorage.setItem(storageKey, JSON.stringify({ selected, y: scrollY }));
+  } catch {
+    // Storage can be unavailable in private browsing.
+  }
+}
+window.addEventListener('pagehide', save);
+
+function render(snapshot) {
+  const { waves, unscheduled, byId, outside } = schedule(snapshot.issues, snapshot.external);
+  const all = [...byId.values()];
+  const reference = (id) => byId.get(id) || outside.get(id);
+  const name = (item) =>
+    item ? (item.id === String(item.number) ? '#' + item.number : item.id) : '';
+  const owner = (issue) => (issue.reviewRequired ? 'Approval required' : 'No approval required');
+  const ready = all.filter((issue) => issue.ready);
+  const active = all.filter((issue) => issue.status === 'doing' || issue.status === 'pr');
+  const beforeFocus = document.activeElement;
+  const focusedIssue = beforeFocus?.dataset.issue;
+  const focusedDetail = beforeFocus?.id === 'detail-link' || beforeFocus?.id === 'detail-close';
+  const top = content.childElementCount ? scrollY : saved().y;
+  content.replaceChildren();
+
+  document.title = snapshot.title + ' · Roadmap #' + snapshot.number;
+  const header = element('header', content, 'head');
+  const titles = element('div', header);
+  const eyebrow = element('div', titles, 'eyebrow');
+  link(eyebrow, 'Roadmap #' + snapshot.number, snapshot.path);
+  element('h1', titles, '', snapshot.title);
+  element(
+    'div',
+    header,
+    'count',
+    waves.length + ' waves · ' + all.length + ' issues · Max ' + waveLimit + ' per wave',
+  );
+
+  const key = element('div', content);
+  key.id = 'key';
+  const owners = element('div', content);
+  owners.id = 'owners';
+  function legend(parent, type, text, count) {
+    const entry = element('span', parent, 'legend');
+    icon(entry, type);
+    element('span', entry, '', text);
+    element('b', entry, '', String(count));
+  }
+  for (const [type, label] of Object.entries(labels))
+    legend(key, type, label, all.filter((issue) => issue.status === type).length);
+  legend(owners, 'agent', 'No approval required', all.filter((issue) => !issue.reviewRequired).length);
+  legend(owners, 'you', 'Your approval', all.filter((issue) => issue.reviewRequired).length);
+  const summary = [];
+  if (active.length)
+    summary.push(
+      'Active · ' +
+        active
+          .map((issue) =>
+            [
+              name(issue),
+              ...issue.open.map((pr) => 'PR #' + pr.number + ' · ' + pr.stage + ' · CI ' + pr.ci),
+            ].join(' · '),
+          )
+          .join(', '),
+    );
+  if (ready.length) summary.push('Ready now · ' + ready.map(name).join(', '));
+  if (all.length && !summary.length)
+    summary.push(
+      all.every((issue) => issue.status === 'done')
+        ? 'All development complete'
+        : 'No new starts ready',
+    );
+  element('span', owners, 'ready', summary.join(' / '));
+
+  if (!all.length) element('p', content, '', 'No sub-issues on GitHub.');
+  if (outside.size) {
+    const pending = [...outside.values()].filter((issue) => issue.status !== 'done').length;
+    element(
+      'p',
+      content,
+      pending ? 'warning' : '',
+      outside.size + ' external prerequisites · ' + pending + ' outstanding',
+    );
+  }
+
+  const plot = element('div', content);
+  plot.id = 'plot';
+  const wires = svg('svg', plot, { class: 'links', 'aria-hidden': 'true' });
+  const rows = element('div', plot);
+  const info = element('section', plot);
+  info.id = 'info';
+  info.hidden = true;
+  info.setAttribute('aria-label', 'Issue details');
+  let edges = [];
+  let hovered = null;
+
+  function waitingText(issue) {
+    if (issue.cycle) return 'Dependency cycle';
+    if (!issue.wave) return 'Depends on a cycle';
+    if (issue.cancelled) return 'Closed without completion';
+    if (issue.ready) return 'Ready to start';
+    if (issue.waiting.length)
+      return 'Waiting for ' + issue.waiting.map((id) => name(reference(id))).join(', ');
+    return labels[issue.status];
+  }
+
+  function makeRow(cards, wave) {
+    const row = element('div', rows, 'r');
+    row.dataset.wave = wave || 'unscheduled';
+    const heading = element('div', row, 'wave');
+    if (wave) {
+      element('span', heading, '', 'Wave');
+      element('span', heading, 'num', String(wave).padStart(2, '0'));
+    } else {
+      element('span', heading, '', 'Held');
+    }
+    const track = element('div', row, 'track');
+    cards.forEach((issue, index) => {
+      const span = Math.min(5, Math.floor(10 / cards.length));
+      const slot = 1 + Math.round(((index + 0.5) * 10) / cards.length - span / 2);
+      const outer = element('div', track, 'item' + (issue.ready ? ' readyNode' : ''));
+      outer.style.setProperty('--pos', slot);
+      outer.style.setProperty('--span', span);
+      const btn = element('button', outer, 'node');
+      btn.type = 'button';
+      btn.dataset.issue = issue.id;
+      btn.dataset.s = issue.status;
+      btn.setAttribute('aria-controls', 'info');
+      btn.setAttribute('aria-expanded', 'false');
+      btn.setAttribute(
+        'aria-label',
+        [name(issue), issue.title, labels[issue.status], owner(issue), waitingText(issue)].join(
+          '. ',
+        ),
+      );
+      const meta = element('span', btn, 'meta');
+      icon(meta, issue.status);
+      element('span', meta, '', name(issue));
+      if (issue.ready) element('span', meta, 'tag', 'Ready');
+      const role = icon(meta, issue.reviewRequired ? 'you' : 'agent');
+      if (issue.reviewRequired) element('span', role, '', 'Review');
+      element('span', btn, 'label', issue.title);
+      if (!issue.wave || issue.cancelled) element('span', btn, 'warning', waitingText(issue));
+      const internal = issue.after.filter((id) => byId.has(id));
+      const external = issue.after.filter((id) => outside.has(id));
+      if (internal.length)
+        element(
+          'span',
+          btn,
+          'mini',
+          'After ' + internal.map((id) => name(reference(id))).join(' · '),
+        );
+      if (external.length)
+        element(
+          'span',
+          btn,
+          'warning',
+          'External · ' + external.map((id) => name(reference(id))).join(' · '),
+        );
+      btn.addEventListener('click', () => choose(selected === issue.id ? null : issue.id, true));
+      btn.addEventListener('pointerenter', (event) => {
+        if (event.pointerType === 'mouse') showHover(issue.id);
+      });
+      btn.addEventListener('pointerleave', () => showHover(null));
+      btn.addEventListener('focus', () => showHover(issue.id));
+      btn.addEventListener('blur', () => showHover(null));
+      issue.btn = btn;
+      issue.outer = outer;
+    });
+  }
+
+  waves.forEach((cards, index) => makeRow(cards, index + 1));
+  if (unscheduled.length) {
+    element('p', rows, 'warning', 'Dependency cycles prevent scheduling the issues below.');
+    for (let i = 0; i < unscheduled.length; i += waveLimit)
+      makeRow(unscheduled.slice(i, i + waveLimit), null);
+  }
+
+  const foot = element('footer', content);
+  foot.id = 'foot';
+  const caption = element('span', foot);
+  const prerequisites = all.reduce((sum, issue) => sum + issue.after.length, 0);
+
+  function highlight(id) {
+    const current = byId.get(id);
+    for (const issue of all) {
+      issue.outer.classList.toggle('high', id === issue.id);
+      issue.outer.classList.toggle(
+        'near',
+        !!current && (current.after.includes(issue.id) || current.next.includes(issue.id)),
+      );
+    }
+    for (const edge of edges) {
+      const lit = edge.from === id || edge.to === id;
+      edge.node.classList.toggle('lit', lit);
+      edge.node.classList.toggle('low', !!current && !lit);
+      if (lit) wires.append(edge.node);
+    }
+  }
+
+  function showHover(id) {
+    hovered = id;
+    if (!selected) highlight(hovered);
+  }
+
+  function refs(title, ids, empty) {
+    const row = element('div', info, 'refs');
+    element('span', row, '', title);
+    if (!ids.length) element('span', row, '', empty);
+    for (const id of ids) {
+      const item = reference(id);
+      if (!item) continue;
+      const a = link(row, '', item.path);
+      icon(a, item.status);
+      element(
+        'span',
+        a,
+        '',
+        name(item) +
+          ' ' +
+          item.title +
+          (item.cancelled
+            ? ' · Closed without completion'
+            : outside.has(id) && item.status !== 'done'
+              ? ' · Outstanding'
+              : item.reviewRequired
+                ? ' · Approval outstanding'
+                : ''),
+      );
+    }
+  }
+
+  function position() {
+    if (info.hidden) return;
+    const bounds = plot.getBoundingClientRect();
+    const card = byId.get(selected).btn.getBoundingClientRect();
+    const x = (card.left + card.right - info.offsetWidth) / 2 - bounds.left;
+    const below = card.bottom - bounds.top + 7;
+    const above = card.top - bounds.top - info.offsetHeight - 8;
+    info.style.left = Math.max(0, Math.min(bounds.width - info.offsetWidth, x)) + 'px';
+    info.style.top =
+      (below + info.offsetHeight > bounds.height && above >= 0 ? above : below) + 'px';
+  }
+
+  function choose(id, userAction = false) {
+    byId.get(selected)?.btn.setAttribute('aria-expanded', 'false');
+    const issue = byId.get(id);
+    selected = issue?.id ?? null;
+    if (userAction) hovered = null;
+    info.hidden = !issue;
+    info.replaceChildren();
+    highlight(selected ?? hovered);
+    if (issue) {
+      issue.btn.setAttribute('aria-expanded', 'true');
+      const head = element('div', info, 'ih');
+      const heading = element('h3', head);
+      const issueLink = link(heading, name(issue) + ' · ' + issue.title + ' ↗', issue.path);
+      issueLink.id = 'detail-link';
+      const close = element('button', head, 'close', 'Close');
+      close.id = 'detail-close';
+      close.type = 'button';
+      close.onclick = () => {
+        choose(null, true);
+        issue.btn.focus({ preventScroll: true });
+      };
+      const facts = element('div', info, 'facts');
+      icon(facts, issue.status);
+      element('span', facts, '', labels[issue.status]);
+      element(
+        'span',
+        facts,
+        '',
+        issue.wave ? 'Wave ' + issue.wave : waitingText(issue),
+      );
+      if (issue.pull && issue.status === 'done')
+        link(facts, 'Merged PR #' + issue.pull.number, issue.pull.path);
+      const role = element('div', info, 'facts');
+      icon(role, issue.reviewRequired ? 'you' : 'agent');
+      element('span', role, '', owner(issue));
+      if (issue.reviewRequired) element('p', info, '', 'Human approval is outstanding.');
+      if (issue.cancelled || !issue.wave || (issue.waiting.length && issue.status !== 'done'))
+        element('p', info, 'warning', waitingText(issue));
+      for (const pull of issue.open) {
+        const row = element('div', info, 'facts');
+        link(row, 'PR #' + pull.number, pull.path);
+        element('span', row, '', pull.stage + ' · CI ' + pull.ci);
+      }
+      if (issue.labels.length) element('p', info, '', 'Labels · ' + issue.labels.join(', '));
+      element('div', info, 'sep');
+      refs(
+        'Requires',
+        issue.after.filter((dep) => byId.has(dep)),
+        'No internal prerequisites',
+      );
+      if (issue.after.some((dep) => outside.has(dep)))
+        refs(
+          'External',
+          issue.after.filter((dep) => outside.has(dep)),
+          '',
+        );
+      refs('Required by', issue.next, 'No dependants');
+      position();
+      if (userAction) {
+        issueLink.focus({ preventScroll: true });
+        if (info.getBoundingClientRect().bottom > innerHeight)
+          info.scrollIntoView({ block: 'nearest' });
+      }
+    }
+    if (userAction) save();
+  }
+
+  plot.addEventListener('click', (event) => {
+    if (selected && !info.contains(event.target) && !event.target.closest('.node'))
+      choose(null, true);
+  });
+  plot.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && selected) {
+      const previous = byId.get(selected);
+      choose(null, true);
+      previous.btn.focus({ preventScroll: true });
+    }
+  });
+
+  function layout() {
+    position();
+    wires.replaceChildren();
+    edges = [];
+    if (getComputedStyle(wires).display === 'none') {
+      caption.textContent = prerequisites + ' prerequisites · See each issue for details';
+      return;
+    }
+    const bounds = plot.getBoundingClientRect();
+    const track = rows.querySelector('.track')?.getBoundingClientRect();
+    if (!track) return;
+    const boxes = new Map(all.map((issue) => [issue.id, issue.btn.getBoundingClientRect()]));
+    const leftLane = track.left - bounds.left;
+    const rightLane = track.right - bounds.left;
+    for (const issue of all) {
+      const to = boxes.get(issue.id);
+      const inputs = issue.visible.slice().sort((a, b) => boxes.get(a).left - boxes.get(b).left);
+      inputs.forEach((id, index) => {
+        const from = boxes.get(id);
+        const x =
+          (to.left + to.right) / 2 -
+          bounds.left +
+          (index - (inputs.length - 1) / 2) * Math.min(13, (to.width - 16) / inputs.length);
+        const y = to.top - bounds.top - 5;
+        const startX = (from.left + from.right) / 2 - bounds.left;
+        const startY = from.bottom - bounds.top;
+        const middle = (startY + y) / 2;
+        let path = 'M' + startX + ' ' + startY + ' V' + middle + ' H' + x + ' V' + y;
+        if (issue.wave - byId.get(id).wave > 1) {
+          const laneOffset = ((issue.number + byId.get(id).number) % 4) * 3;
+          const lane =
+            startX + x < leftLane + rightLane ? leftLane - 3 - laneOffset : rightLane + laneOffset;
+          path =
+            'M' +
+            startX +
+            ' ' +
+            startY +
+            ' V' +
+            (startY + 7) +
+            ' H' +
+            lane +
+            ' V' +
+            (y - 6) +
+            ' H' +
+            x +
+            ' V' +
+            y;
+        }
+        const node = svg('g', wires, { 'data-from': id, 'data-to': issue.id });
+        svg('path', node, { d: path });
+        svg('path', node, { class: 'wing', d: 'M' + (x - 3.2) + ' ' + (y - 1) + 'h6.4l-3.2 5.1Z' });
+        edges.push({ node, from: id, to: issue.id });
+      });
+    }
+    caption.textContent =
+      edges.length + ' paths shown · ' + prerequisites + ' prerequisites in issue details';
+    highlight(selected ?? hovered);
+  }
+
+  choose(selected);
+  layout();
+  observer?.disconnect();
+  observer = new ResizeObserver(layout);
+  observer.observe(rows);
+  const restoreFocus =
+    focusedDetail && selected
+      ? document.getElementById(beforeFocus.id)
+      : byId.get(focusedIssue)?.btn;
+  restoreFocus?.focus({ preventScroll: true });
+  if (Number.isFinite(top)) scrollTo(0, top);
+}
+
+let observer;
+let version;
+let lastSync;
+async function update() {
+  let retry = 60000;
+  try {
+    const endpoint = new URL('/snapshot', location.href);
+    if (roadmap) endpoint.searchParams.set('roadmap', roadmap);
+    if (version) endpoint.searchParams.set('version', version);
+    const response = await fetch(endpoint, { signal: AbortSignal.timeout(45000) });
+    const data = await response.json();
+    if (data.roadmap) {
+      render(data.roadmap);
+      version = data.version;
+    }
+    lastSync = data.at || lastSync;
+    const stale = lastSync && (data.warning || Date.now() - Date.parse(lastSync) > 120000);
+    sync.textContent =
+      [
+        data.warning,
+        data.refreshing ? 'Checking GitHub…' : '',
+        lastSync
+          ? (stale ? 'Saved snapshot · ' : 'Last sync · ') + new Date(lastSync).toLocaleString()
+          : '',
+      ]
+        .filter(Boolean)
+        .join(' · ') || 'Waiting for GitHub…';
+    if (data.refreshing) retry = 2000;
+  } catch {
+    sync.textContent =
+      'Tracker unavailable · retrying' +
+      (lastSync ? ' · Saved snapshot · ' + new Date(lastSync).toLocaleString() : '');
+  }
+  setTimeout(update, retry);
+}
+async function showRoadmaps() {
+  const response = await fetch('/roadmaps', { signal: AbortSignal.timeout(10000) });
+  const urls = await response.json();
+  if (urls.length < 2) return;
+  const nav = document.getElementById('roadmaps');
+  for (const url of urls) {
+    const item = element('a', nav, '', new URL(url).pathname.slice(1).replace('/issues/', ' #'));
+    item.href = '/?' + new URLSearchParams({ roadmap: url });
+    if (url === (roadmap || urls[0])) item.setAttribute('aria-current', 'page');
+  }
+  nav.hidden = false;
+}
+showRoadmaps().catch(() => {});
+update();

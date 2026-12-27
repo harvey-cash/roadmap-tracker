@@ -1,0 +1,16 @@
+{
+  "name": "roadmap-tracker",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Self-hosted dependency boards for GitHub roadmaps",
+  "license": "MIT",
+  "engines": { "node": ">=24" },
+  "packageManager": "pnpm@10.32.1",
+  "scripts": {
+    "start": "node server.cjs",
+    "test": "node --test test.cjs browser-test.cjs"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.61.1"
+  }
+}
