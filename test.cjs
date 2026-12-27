@@ -345,6 +345,184 @@ test('given multiple GitHub pages, when read, then all children and connection p
   assert.equal(graph.issues[1].status, 'doing');
 });
 
+test('release attribution uses commit membership across published SemVer releases and caches evidence', async () => {
+  const main = { ...repo, visibility: 'PUBLIC' };
+  const other = { nameWithOwner: 'example/other', visibility: 'PUBLIC' };
+  const restricted = { nameWithOwner: 'example/restricted', visibility: 'PRIVATE' };
+  const hinted = (number, sha, repository = main, baseRepository = repository) => ({
+    ...pull('MERGED'), number, repository, baseRepository, mergeCommit: sha && { oid: sha.repeat(40) },
+  });
+  const released = hinted(11, 'a');
+  const prerelease = hinted(12, 'b', other);
+  const unreleased = hinted(13, 'c');
+  const unknown = hinted(14, null);
+  const hidden = hinted(15, 'd', restricted);
+  const open = { ...pull('OPEN', true), number: 16, repository: main };
+  const child = (number, pulls) => ({
+    ...rawIssue(number), repository: main, blockedBy: page([]), labels: page([]),
+    closedByPullRequestsReferences: page(pulls),
+  });
+  const release = (tagName, day, sha, isDraft = false) => ({
+    tagName, isDraft, publishedAt: day === null ? null : '2026-01-' + day + 'T00:00:00Z',
+    tagCommit: { oid: sha.repeat(40) },
+  });
+  const first = release('v1.0.1', '04', '1');
+  const late = release('v1.2.0', '06', '2');
+  const earlier = release('v1.1.0-rc.1+review', '03', '3');
+  const calls = [];
+  const graphql = async (query) => {
+    if (query.includes('subIssues')) return {
+      repository: { ...main, issue: { title: 'Release roadmap', subIssues: page([{ id: '10' }, { id: '20' }]) } },
+    };
+    if (query.includes('nodes(ids:')) return {
+      nodes: [
+        child(10, [released, prerelease, unreleased, unknown, hidden, open]),
+        child(20, [released]),
+      ],
+    };
+    calls.push(query);
+    assert.doesNotMatch(query, /restricted/);
+    if (query.includes('releases(first:')) {
+      if (query.includes('name:"other"')) return { repository: { ...other, releases: page([earlier]) } };
+      const releases = query.includes('after:') ? page([earlier], 5) : page([
+        late, first, release('v1.0.0-01', '01', '4'), release('v1.0.0', null, '5', true),
+      ], 5, 'release-next');
+      return { repository: { ...main, releases } };
+    }
+    const byTag = new Map([first, late, earlier].map((row) => [row.tagName, row.tagCommit.oid]));
+    const aliases = [...query.matchAll(/(t\d+):ref\(qualifiedName:"refs\/tags\/([^"]+)"\)\{compare\(headRef:"([a-f0-9]+)"\)/g)];
+    assert.ok(aliases.length);
+    const compare = ([, alias, tag, sha]) => {
+      assert.ok(byTag.has(tag), tag);
+      const contains = sha.startsWith('b') || (sha.startsWith('a') && tag !== earlier.tagName);
+      return [alias, { compare: {
+        status: contains ? 'BEHIND' : 'DIVERGED', aheadBy: contains ? 0 : 5, behindBy: 3,
+        baseTarget: { oid: byTag.get(tag) }, headTarget: { oid: sha },
+      } }];
+    };
+    const repository = query.includes('name:"other"') ? other : main;
+    return { repository: { ...repository, ...Object.fromEntries(aliases.map(compare)) } };
+  };
+
+  const canShare = (value) => value.visibility === 'PUBLIC';
+  const board = await read(selected(285), graphql, canShare);
+  const facts = board.releaseAttributions['10'];
+  assert.deepEqual(facts.map(({ number, repository, state, release }) => [number, repository, state, release?.tag]), [
+    [16, 'example/demo', 'unmerged', undefined], [14, 'example/demo', 'unknown', undefined],
+    [13, 'example/demo', 'unreleased', undefined], [12, 'example/other', 'released', earlier.tagName],
+    [11, 'example/demo', 'released', first.tagName],
+  ]);
+  assert.deepEqual(facts[3].release, {
+    repository: 'example/other', tag: earlier.tagName, publishedAt: earlier.publishedAt,
+    url: 'https://github.com/example/other/releases/tag/v1.1.0-rc.1%2Breview',
+  });
+  assert.deepEqual(board.releaseAttributions['20'], [facts[4]]);
+  assert.equal(board.issues[0].pull.number, 14);
+  assert.equal(board.issues[0].open[0].number, 16);
+  assert.ok(calls.some((q) => q.includes('after:"release-next"')));
+  const callCount = calls.length;
+  assert.deepEqual((await read(selected(285), graphql, canShare)).releaseAttributions, board.releaseAttributions);
+  assert.equal(calls.length, callCount);
+});
+
+test('incomplete release history leaves affected merged PRs unknown without dropping the board', async () => {
+  const mergeOid = 'a'.repeat(40);
+  const lateOid = 'b'.repeat(40);
+  const releases = [
+    { tagName: 'v1.0.0', isDraft: false, publishedAt: '2026-01-01T00:00:00Z', tagCommit: null },
+    { tagName: 'v2.0.0', isDraft: false, publishedAt: '2026-02-01T00:00:00Z', tagCommit: { oid: lateOid } },
+  ];
+  for (const failure of ['missing tag', 'truncated history', 'comparison failure', 'changed tag', 'API error']) {
+    let compared = false;
+    const board = await read(selected(285), async (query) => {
+      if (query.includes('subIssues')) return {
+        repository: { issue: { title: 'Usable board', subIssues: page([{ id: '10' }]) } },
+      };
+      if (query.includes('nodes(ids:')) return { nodes: [{
+        ...rawIssue(10), blockedBy: page([]), labels: page([]),
+        closedByPullRequestsReferences: page([{ ...pull('MERGED'), baseRepository: repo, mergeCommit: { oid: mergeOid } }]),
+      }] };
+      if (query.includes('releases(first:')) {
+        if (failure === 'API error') throw Error('Rate limited');
+        const rows = releases.map((row, i) => i || failure === 'missing tag' ? row :
+          { ...row, tagCommit: { oid: 'c'.repeat(40) } });
+        const connection = failure === 'truncated history' ? page(rows, 201, 'more') : page(rows);
+        return { repository: { ...repo, releases: connection } };
+      }
+      compared = true;
+      if (failure === 'comparison failure') throw Error('Comparison failed');
+      return { repository: {
+        ...repo,
+        t0: { compare: {
+          status: 'BEHIND', aheadBy: 0, behindBy: 1,
+          baseTarget: { oid: lateOid }, headTarget: { oid: mergeOid },
+        } },
+        t1: { compare: {
+          status: 'BEHIND', aheadBy: 0, behindBy: 1,
+          baseTarget: { oid: lateOid }, headTarget: { oid: mergeOid },
+        } },
+      } };
+    });
+    assert.equal(board.title, 'Usable board', failure);
+    assert.equal(board.issues[0].status, 'done', failure);
+    assert.equal(board.releaseAttributions['10'][0].state, 'unknown', failure);
+    assert.equal(compared, ['comparison failure', 'changed tag'].includes(failure));
+  }
+});
+
+test('release lookup budget yields unknowns and later refreshes reuse comparisons', async () => {
+  const mergeRefs = Array.from({ length: 22 }, (_, i) => ({
+    ...pull('MERGED'), number: i + 1, baseRepository: repo,
+    mergeCommit: { oid: (i + 1).toString(16).padStart(40, '0') },
+  }));
+  const tagOid = 'b'.repeat(40);
+  let releaseCalls = 0;
+  const graphql = async (query) => {
+    if (query.includes('subIssues')) return {
+      repository: { issue: { title: 'Busy release board', subIssues: page([{ id: '10' }]) } },
+    };
+    if (query.includes('nodes(ids:')) return { nodes: [{
+      ...rawIssue(10), blockedBy: page([]), labels: page([]),
+      closedByPullRequestsReferences: page(mergeRefs),
+    }] };
+    releaseCalls++;
+    if (query.includes('releases(first:')) return {
+      repository: { ...repo, releases: page([{
+        tagName: 'v1.0.0', isDraft: false, publishedAt: '2026-01-01T00:00:00Z', tagCommit: { oid: tagOid },
+      }]) },
+    };
+    return { repository: {
+      ...repo,
+      t0: { compare: {
+        status: 'AHEAD', aheadBy: 1, behindBy: 0,
+        baseTarget: { oid: tagOid }, headTarget: { oid: query.match(/headRef:"([a-f0-9]+)"/)[1] },
+      } },
+    } };
+  };
+  const initial = await read(selected(285), graphql);
+  assert.equal(initial.releaseAttributions['10'].filter(({ state }) => state === 'unreleased').length, 19);
+  assert.equal(initial.releaseAttributions['10'].filter(({ state }) => state === 'unknown').length, 3);
+  assert.equal(releaseCalls, 20);
+  const refreshed = await read(selected(285), graphql);
+  assert.ok(refreshed.releaseAttributions['10'].every(({ state }) => state === 'unreleased'));
+  assert.equal(releaseCalls, 23);
+});
+
+test('release metadata cannot make an otherwise valid snapshot too large', async (t) => {
+  const dir = await fs.mkdtemp(join(tmpdir(), 'tracker-release-size-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const origin = await start(t, {
+    cacheDir: dir,
+    read: async (roadmap) => ({
+      ...snapshot(roadmap, [issue(1)]),
+      releaseAttributions: { '1': 'a'.repeat(1024 * 1024) },
+    }),
+  });
+  const data = await waitForSnapshot(origin, 285, (result) => result.roadmap && !result.refreshing);
+  assert.equal(data.roadmap.releaseAttributions, null);
+  assert.equal(data.roadmap.issues[0].number, 1);
+});
+
 test('given incomplete, unstable or oversized responses, when read, then a full snapshot is rejected', async () => {
   const result = (subIssues) => ({ repository: { issue: { title: 'Fault', subIssues } } });
   await assert.rejects(

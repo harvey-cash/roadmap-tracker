@@ -1,5 +1,6 @@
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
+const { createReleaseAttribution } = require('./release-attribution.cjs');
 const approvalLabel = 'human-review-required';
 const limit = { children: 200, blockedBy: 100, labels: 100, closedByPullRequestsReferences: 100 };
 const pageSize = 25;
@@ -7,7 +8,9 @@ const batchSize = 16;
 const repositoryFields = 'nameWithOwner visibility';
 const fields = 'id number title state stateReason repository{' + repositoryFields + '}';
 const pullFields =
-  'number state isDraft repository{' + repositoryFields + '} commits(last:1){nodes{commit{statusCheckRollup{state}}}}';
+  'number state isDraft repository{' + repositoryFields + '} baseRepository{' + repositoryFields +
+  '} mergeCommit{oid} commits(last:1){nodes{commit{statusCheckRollup{state}}}}';
+const releaseReaders = new WeakMap();
 const selection = {
   blockedBy: fields,
   labels: 'name',
@@ -200,6 +203,7 @@ async function read(roadmap, graphql = request, canShare) {
   const selected = new Set(items.map(({ node }) => issueKey(node, repository)));
   const external = new Map();
   let edgeCount = 0;
+  const releasePulls = new Map();
   const issues = items.map(({ node, connections }) => {
     const issue = issueView(node, repository);
     const blockers = canShare
@@ -222,6 +226,7 @@ async function read(roadmap, graphql = request, canShare) {
     const pulls = canShare
       ? connections.closedByPullRequestsReferences.nodes.filter((pull) => canShare(pull.repository))
       : connections.closedByPullRequestsReferences.nodes;
+    if (pulls.length) releasePulls.set(issue.id, pulls);
     return {
       ...issue,
       closed: node.state === 'CLOSED',
@@ -231,11 +236,29 @@ async function read(roadmap, graphql = request, canShare) {
     };
   });
   issues.sort((a, b) => a.number - b.number || a.id.localeCompare(b.id));
+  let releaseAttributions = {};
+  if (releasePulls.size) {
+    if (!releaseReaders.has(graphql)) releaseReaders.set(graphql, createReleaseAttribution());
+    const releaseSignal = AbortSignal.any([signal, AbortSignal.timeout(7000)]);
+    let releaseRequests = 0;
+    const getRelease = async (query) => {
+      if (releaseSignal.aborted || releaseRequests >= 20 || requests >= 50) return;
+      releaseRequests++;
+      requests++;
+      try {
+        return await graphql(query, releaseSignal);
+      } catch {
+        // Core board data remains valid if release evidence is unavailable.
+      }
+    };
+    releaseAttributions = await releaseReaders.get(graphql)(releasePulls, getRelease, canShare);
+  }
   return {
     number,
     path,
     title,
     issues,
+    releaseAttributions,
     external: [...external.values()].sort((a, b) => a.id.localeCompare(b.id)),
   };
 }
