@@ -254,15 +254,16 @@ button {
   position: relative;
   margin-inline: var(--channel) 6px;
   display: grid;
-  grid-template-columns: repeat(10, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(110px, 100%), 1fr));
+  gap: 14px;
   align-items: stretch;
   min-width: 0;
 }
 #tracker .item {
-  grid-row: 1;
-  grid-column: var(--pos) / span var(--span);
+  justify-self: center;
+  width: 100%;
+  max-width: 460px;
   min-width: 0;
-  margin: 0 7px;
   position: relative;
   display: grid;
 }
@@ -273,6 +274,7 @@ button {
   gap: 3px;
   justify-content: center;
   text-align: left;
+  overflow-wrap: anywhere;
   min-width: 0;
   width: 100%;
   color: var(--foreground);
@@ -416,9 +418,6 @@ button {
   #tracker .node {
     padding-inline: 7px;
   }
-  #tracker .item {
-    margin-inline: 6px;
-  }
   #tracker .label {
     font-size: 12px;
   }
@@ -445,10 +444,6 @@ button {
   #tracker .track {
     grid-template-columns: repeat(auto-fit, minmax(min(118px, 100%), 1fr));
     gap: 7px;
-    margin: 0;
-  }
-  #tracker .item {
-    grid-area: auto;
     margin: 0;
   }
   #tracker .mini {
@@ -496,7 +491,7 @@ button {
   font-weight: 700;
 }
 
-#roadmap-dialog {
+.tracker-dialog {
   width: min(28rem, calc(100% - 32px));
   padding: 20px;
   background: var(--popover);
@@ -505,11 +500,11 @@ button {
   border-radius: 8px;
 }
 
-#roadmap-dialog::backdrop {
+.tracker-dialog::backdrop {
   background: rgb(0 0 0 / 45%);
 }
 
-#roadmap-dialog h2 {
+.tracker-dialog h2 {
   margin: 0 0 1rem;
   font-size: 18px;
 }
@@ -535,4 +530,38 @@ button {
   justify-content: flex-end;
   gap: 8px;
   margin-top: 1rem;
+}
+
+#settings-dialog fieldset {
+  min-width: 0;
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--fine);
+  border-radius: 5px;
+}
+
+#settings-dialog legend {
+  padding-inline: 4px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+#wave-inheritance {
+  margin: 4px 0 0;
+  color: var(--quiet);
+  font-size: 12px;
+}
+
+.settings-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.settings-controls input {
+  width: 5em;
+  padding: 4px 8px;
+  font: inherit;
 }

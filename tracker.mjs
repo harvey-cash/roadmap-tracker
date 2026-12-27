@@ -1,5 +1,6 @@
 /* global document, location, scrollY, scrollTo, innerHeight, window, ResizeObserver, getComputedStyle */
-import { schedule, waveLimit } from './waves.mjs';
+import { schedule } from './waves.mjs';
+import { maxIssuesPerWave } from './settings.mjs';
 
 const roadmap = new URL(location.href).searchParams.get('roadmap');
 const storageKey = 'roadmap-tracker:' + roadmap;
@@ -80,8 +81,8 @@ function save() {
 }
 window.addEventListener('pagehide', save);
 
-function render(snapshot) {
-  const { waves, unscheduled, byId, outside } = schedule(snapshot.issues, snapshot.external);
+function render(snapshot, waveLimit) {
+  const { waves, unscheduled, byId, outside } = schedule(snapshot.issues, snapshot.external, waveLimit);
   const all = [...byId.values()];
   const reference = (id) => byId.get(id) || outside.get(id);
   const name = (item) =>
@@ -187,12 +188,8 @@ function render(snapshot) {
       element('span', heading, '', 'Held');
     }
     const track = element('div', row, 'track');
-    cards.forEach((issue, index) => {
-      const span = Math.min(5, Math.floor(10 / cards.length));
-      const slot = 1 + Math.round(((index + 0.5) * 10) / cards.length - span / 2);
+    cards.forEach((issue) => {
       const outer = element('div', track, 'item' + (issue.ready ? ' readyNode' : ''));
-      outer.style.setProperty('--pos', slot);
-      outer.style.setProperty('--span', span);
       const btn = element('button', outer, 'node');
       btn.type = 'button';
       btn.dataset.issue = issue.id;
@@ -408,16 +405,22 @@ function render(snapshot) {
       return;
     }
     const bounds = plot.getBoundingClientRect();
-    const track = rows.querySelector('.track')?.getBoundingClientRect();
+    const tracks = new Map([...rows.querySelectorAll('.track')].map((track) => [
+      track, track.getBoundingClientRect(),
+    ]));
+    const track = tracks.values().next().value;
     if (!track) return;
     const boxes = new Map(all.map((issue) => [issue.id, issue.btn.getBoundingClientRect()]));
     const leftLane = track.left - bounds.left;
     const rightLane = track.right - bounds.left;
     for (const issue of all) {
       const to = boxes.get(issue.id);
+      const toTrack = tracks.get(issue.outer.parentElement);
       const inputs = issue.visible.slice().sort((a, b) => boxes.get(a).left - boxes.get(b).left);
       inputs.forEach((id, index) => {
         const from = boxes.get(id);
+        const parent = byId.get(id);
+        const fromTrack = tracks.get(parent.outer.parentElement);
         const x =
           (to.left + to.right) / 2 -
           bounds.left +
@@ -427,8 +430,9 @@ function render(snapshot) {
         const startY = from.bottom - bounds.top;
         const middle = (startY + y) / 2;
         let path = 'M' + startX + ' ' + startY + ' V' + middle + ' H' + x + ' V' + y;
-        if (issue.wave - byId.get(id).wave > 1) {
-          const laneOffset = ((issue.number + byId.get(id).number) % 4) * 3;
+        // Use the side lanes when another card row lies between the endpoints.
+        if (issue.wave - parent.wave > 1 || from.bottom < fromTrack.bottom || to.top > toTrack.top) {
+          const laneOffset = ((issue.number + parent.number) % 4) * 3;
           const lane =
             startX + x < leftLane + rightLane ? leftLane - 3 - laneOffset : rightLane + laneOffset;
           path =
@@ -475,18 +479,31 @@ let observer;
 let outsideClickController;
 let version;
 let lastSync;
+let snapshot;
+let waveLimit = maxIssuesPerWave.initial;
+let settingsWrites = 0;
+
+function boardEndpoint(path) {
+  const endpoint = new URL(path, location.href);
+  if (roadmap) endpoint.searchParams.set('roadmap', roadmap);
+  return endpoint;
+}
+
 async function update() {
   let retry = 60000;
   try {
-    const endpoint = new URL('/snapshot', location.href);
-    if (roadmap) endpoint.searchParams.set('roadmap', roadmap);
+    const endpoint = boardEndpoint('/snapshot');
     if (version) endpoint.searchParams.set('version', version);
+    const writesAtRequest = settingsWrites;
     const response = await fetch(endpoint, { signal: AbortSignal.timeout(45000) });
     const data = await response.json();
+    const previousLimit = waveLimit;
+    if (writesAtRequest === settingsWrites && data.waveLimit !== undefined) waveLimit = data.waveLimit;
     if (data.roadmap) {
-      render(data.roadmap);
+      snapshot = data.roadmap;
       version = data.version;
     }
+    if (snapshot && (data.roadmap || previousLimit !== waveLimit)) render(snapshot, waveLimit);
     lastSync = data.at || lastSync;
     const stale = lastSync && (data.warning || Date.now() - Date.parse(lastSync) > 120000);
     sync.textContent =
@@ -511,12 +528,16 @@ function boardUrl(url) {
   return '/?' + new URLSearchParams({ roadmap: url });
 }
 
+function roadmapLabel(url) {
+  return new URL(url).pathname.slice(1).replace('/issues/', ' #');
+}
+
 async function showRoadmaps() {
   const response = await fetch('/roadmaps', { signal: AbortSignal.timeout(10000) });
   const urls = await response.json();
   const nav = document.getElementById('roadmaps');
   for (const url of urls) {
-    const item = element('a', nav, '', new URL(url).pathname.slice(1).replace('/issues/', ' #'));
+    const item = element('a', nav, '', roadmapLabel(url));
     item.href = boardUrl(url);
     if (url === (roadmap || urls[0])) item.setAttribute('aria-current', 'page');
   }
@@ -567,6 +588,115 @@ form.addEventListener('submit', async (event) => {
   saveRoadmap.textContent = 'Add roadmap';
   input.focus();
 });
+
+const settingsDialog = document.getElementById('settings-dialog');
+const settingsStatus = document.getElementById('settings-status');
+const settingsRoadmap = document.getElementById('settings-roadmap');
+const inheritance = document.getElementById('wave-inheritance');
+const defaultLimit = document.getElementById('tracker-wave-limit');
+const overrideLimit = document.getElementById('roadmap-wave-limit');
+const clearOverride = document.getElementById('clear-override');
+const closeSettings = document.getElementById('close-settings');
+const fields = settingsDialog.querySelectorAll('fieldset');
+let loadedSettings;
+let settingsBusy = false;
+
+for (const field of [defaultLimit, overrideLimit]) {
+  field.min = maxIssuesPerWave.min;
+  field.max = maxIssuesPerWave.max;
+}
+document.getElementById('wave-range').textContent =
+  `Choose a whole number from ${maxIssuesPerWave.min} to ${maxIssuesPerWave.max}.`;
+
+function setSettingsBusy(busy) {
+  settingsBusy = busy;
+  for (const field of fields) field.disabled = busy || !loadedSettings;
+  closeSettings.disabled = busy;
+}
+
+async function requestSettings(change) {
+  const response = await fetch(boardEndpoint('/settings'), {
+    method: change ? 'POST' : 'GET',
+    headers: change ? { 'Content-Type': 'application/json' } : {},
+    body: change ? JSON.stringify(change) : undefined,
+    signal: AbortSignal.timeout(10000),
+  });
+  const data = await response.json();
+  if (!response.ok) throw Error(data.error || 'Settings are unavailable. Try again in a moment.');
+  return data;
+}
+
+function showSettings(data, changedScope) {
+  const previous = loadedSettings?.maxIssuesPerWave;
+  const { trackerDefault, override, effective } = data.maxIssuesPerWave;
+  const overrideValue = override === null ? '' : String(override);
+  if (changedScope !== 'roadmap' || defaultLimit.value === String(previous?.trackerDefault))
+    defaultLimit.value = trackerDefault;
+  if (changedScope !== 'tracker' || overrideLimit.value === String(previous?.override ?? ''))
+    overrideLimit.value = overrideValue;
+  overrideLimit.placeholder = trackerDefault;
+  inheritance.textContent = override === null ?
+    `Inherited from tracker default (${effective}).` : `Roadmap override in use (${effective}).`;
+  settingsRoadmap.textContent = 'Roadmap · ' + roadmapLabel(data.roadmap);
+  clearOverride.disabled = override === null;
+  loadedSettings = data;
+}
+
+document.getElementById('open-settings').addEventListener('click', async () => {
+  loadedSettings = null;
+  defaultLimit.value = overrideLimit.value = overrideLimit.placeholder = '';
+  inheritance.textContent = '';
+  settingsRoadmap.textContent = 'This roadmap';
+  settingsStatus.textContent = 'Loading settings…';
+  settingsDialog.showModal();
+  setSettingsBusy(true);
+  try {
+    showSettings(await requestSettings());
+    settingsStatus.textContent = '';
+  } catch (error) {
+    settingsStatus.textContent = error.name === 'TimeoutError' ? 'Could not reach the tracker.' : error.message;
+  } finally {
+    setSettingsBusy(false);
+    closeSettings.focus();
+  }
+});
+closeSettings.addEventListener('click', () => settingsDialog.close());
+settingsDialog.addEventListener('cancel', (event) => {
+  if (settingsBusy) event.preventDefault();
+});
+
+async function saveSettings(scope, value) {
+  if (settingsBusy) return;
+  const focus = document.activeElement;
+  setSettingsBusy(true);
+  settingsStatus.textContent = 'Saving settings…';
+  try {
+    const data = await requestSettings({ name: 'maxIssuesPerWave', scope, value });
+    settingsWrites++;
+    showSettings(data, scope);
+    const nextLimit = data.maxIssuesPerWave.effective;
+    if (nextLimit !== waveLimit) {
+      waveLimit = nextLimit;
+      if (snapshot) render(snapshot, waveLimit);
+    }
+    settingsStatus.textContent = 'Settings saved.';
+  } catch (error) {
+    settingsStatus.textContent = error.name === 'TimeoutError' ? 'Could not reach the tracker.' : error.message;
+  } finally {
+    setSettingsBusy(false);
+    (focus.disabled ? overrideLimit : focus).focus();
+  }
+}
+
+document.getElementById('tracker-default-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  saveSettings('tracker', defaultLimit.valueAsNumber);
+});
+document.getElementById('roadmap-override-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  saveSettings('roadmap', overrideLimit.valueAsNumber);
+});
+clearOverride.addEventListener('click', () => saveSettings('roadmap', null));
 
 showRoadmaps().catch(() => {});
 update();
