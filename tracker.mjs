@@ -216,7 +216,7 @@ function render(snapshot, waveLimit) {
       const meta = element('span', btn, 'meta');
       icon(meta, issue.status);
       element('span', meta, '', name(issue));
-      if (issue.ready) element('span', meta, 'tag', 'Ready');
+      if (issue.ready) element('span', meta, 'ready-tag', 'Ready to start');
       const role = icon(meta, issue.reviewRequired ? 'you' : 'agent');
       if (issue.reviewRequired) element('span', role, '', 'Review');
       element('span', btn, 'label', issue.title);

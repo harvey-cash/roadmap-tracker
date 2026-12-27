@@ -45,7 +45,8 @@ export function schedule(issues, external, waveLimit = maxIssuesPerWave.initial)
         const dependency = byId.get(parent) || outside.get(parent);
         return dependency?.status !== 'done' || dependency.reviewRequired;
       });
-      issue.ready = issue.status === 'todo' && !issue.cancelled && !issue.waiting.length;
+      issue.ready =
+        issue.status === 'todo' && !issue.cancelled && !issue.reviewRequired && !issue.waiting.length;
       issue.wave = wave;
       unplaced.delete(id);
       return issue;
