@@ -6,8 +6,8 @@ After=network-online.target
 Type=simple
 WorkingDirectory=%h/.local/share/roadmap-tracker
 EnvironmentFile=%h/.config/roadmap-tracker/service.env
-Environment=TRACKER_CACHE=%S/roadmap-tracker
-StateDirectory=roadmap-tracker
+Environment=TRACKER_CACHE=%S/roadmap-tracker-data
+StateDirectory=roadmap-tracker-data
 StateDirectoryMode=0700
 ExecStart=/usr/bin/node server.cjs
 Restart=on-failure
