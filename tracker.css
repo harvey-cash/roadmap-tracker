@@ -46,9 +46,6 @@ button {
   max-height: min(480px, 70vh);
   overflow: auto;
 }
-#tracker .refs a {
-  white-space: normal;
-}
 #tracker .wave-num {
   font-variant-numeric: tabular-nums;
 }
@@ -346,6 +343,10 @@ button {
   line-height: 1.22;
   overflow-wrap: anywhere;
 }
+#tracker .blockers {
+  font-size: 11px;
+  line-height: 1.35;
+}
 #tracker .mini {
   display: none;
 }
@@ -402,7 +403,7 @@ button {
   display: inline-flex;
   gap: 2px;
   align-items: center;
-  white-space: nowrap;
+  max-width: 100%;
 }
 #tracker .sep {
   border-top: 1px solid var(--guide);
