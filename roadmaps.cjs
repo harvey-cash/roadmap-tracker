@@ -1,13 +1,21 @@
 const { readFileSync } = require('node:fs');
 
-function parseIssueUrl(value) {
-  const match = /^https:\/\/github\.com\/([a-z\d][a-z\d-]{0,38})\/([a-z\d_.-]{1,100})\/issues\/([1-9]\d{0,9})\/?$/i.exec(value);
-  if (!match || Number(match[3]) > 2147483647) return null;
-  const [, owner, name, issue] = match;
+function parseRepositoryUrl(value) {
+  const match = /^https:\/\/github\.com\/([a-z\d][a-z\d-]{0,38})\/([a-z\d_.-]{1,100})\/?$/i.exec(value);
+  if (!match) return null;
+  const [, owner, name] = match;
   if (name === '.' || name === '..') return null;
   const repository = (owner + '/' + name).toLowerCase();
-  const path = '/' + repository + '/issues/' + issue;
-  return { owner, name, repository, number: Number(issue), path, url: 'https://github.com' + path };
+  return { owner, name, repository, url: 'https://github.com/' + repository };
+}
+
+function parseIssueUrl(value) {
+  const match = /^(https:\/\/github\.com\/[^/]+\/[^/]+)\/issues\/([1-9]\d{0,9})\/?$/i.exec(value);
+  if (!match || Number(match[2]) > 2147483647) return null;
+  const repo = parseRepositoryUrl(match[1]);
+  if (!repo) return null;
+  const issuePath = '/issues/' + match[2];
+  return { ...repo, number: Number(match[2]), path: '/' + repo.repository + issuePath, url: repo.url + issuePath };
 }
 
 function loadRoadmaps(values) {
@@ -40,4 +48,4 @@ function loadRegistrations(path) {
   return registrations;
 }
 
-module.exports = { loadRegistrations, loadRoadmaps, parseIssueUrl };
+module.exports = { loadRegistrations, loadRoadmaps, parseIssueUrl, parseRepositoryUrl };

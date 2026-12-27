@@ -4,8 +4,8 @@ const fs = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { service } = require('./server.cjs');
-const { parseIssueUrl } = require('./roadmaps.cjs');
-const { read, status } = require('./github.cjs');
+const { parseIssueUrl, parseRepositoryUrl } = require('./roadmaps.cjs');
+const { listRepositoryIssues, read, status } = require('./github.cjs');
 
 const repo = { nameWithOwner: 'example/demo' };
 const issue = (number, after = [], extra = {}) => ({
@@ -63,6 +63,67 @@ test('given adversarial issue parameters, when parsed, then only bounded canonic
   assert.equal(parseIssueUrl('https://github.com/Example/Demo/issues/2147483647').repository, 'example/demo');
   for (const bad of ['0', '0285', '2147483648', '2?x=1', '2#fragment'])
     assert.equal(parseIssueUrl('https://github.com/example/demo/issues/' + bad), null);
+});
+
+test('repository browsing uses bounded GitHub issue pages and the registration access policy', async (t) => {
+  const dir = await fs.mkdtemp(join(tmpdir(), 'roadmap-browse-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const calls = [];
+  const first = { number: 42, title: 'First issue', state: 'OPEN' };
+  const second = { number: 17, title: 'Older issue', state: 'CLOSED' };
+  const origin = await start(t, {
+    allowedRepositories: ['octo/shared'],
+    cacheDir: dir,
+    listRepositoryIssues: (repository, cursor) => listRepositoryIssues(repository, cursor, async (query) => {
+      calls.push([repository.repository, cursor]);
+      assert.match(query, / issues\(first:25/);
+      assert.doesNotMatch(query, /pullRequests/);
+      if (cursor) assert.ok(query.includes('after:' + JSON.stringify(cursor)));
+      if (repository.repository === 'octo/missing') throw Error('GitHub access failed');
+      return {
+        repository: {
+          nameWithOwner: repository.repository === 'octo/moved' ? 'octo/secret' : repository.repository,
+          visibility: repository.repository === 'octo/public' ? 'PUBLIC' : 'PRIVATE',
+          issues: { nodes: cursor ? [second] : [first], pageInfo: {
+            hasNextPage: !cursor, endCursor: cursor ? null : 'issue-page-2',
+          } },
+        },
+      };
+    }),
+  });
+  const browse = (repository, params = {}, headers) => fetch(
+    origin + '/repository-issues?' + new URLSearchParams({ repository, ...params }),
+    { headers },
+  );
+  const publicUrl = 'https://github.com/octo/public';
+  const manifest = async () => (await fetch(origin + '/roadmaps')).json();
+  const initial = await manifest();
+  assert.equal(parseRepositoryUrl('HTTPS://GITHUB.COM/Octo/Public/').url, publicUrl);
+  assert.equal((await browse('https://github.com/octo/public/issues/42')).status, 400);
+  assert.equal((await browse('https://github.com/octo/..')).status, 400);
+  assert.equal((await browse(publicUrl, { cursor: 'a'.repeat(513) })).status, 400);
+  assert.equal((await browse(publicUrl, {}, { 'Sec-Fetch-Site': 'cross-site' })).status, 403);
+  assert.deepEqual(calls, []);
+
+  const privateResponse = await browse('https://github.com/octo/secret');
+  const missing = await browse('https://github.com/octo/missing');
+  assert.equal(privateResponse.status, 404);
+  assert.equal(missing.status, 404);
+  assert.deepEqual(await privateResponse.json(), await missing.json());
+  assert.equal((await browse('https://github.com/octo/moved')).status, 404);
+  assert.equal((await browse('https://github.com/octo/shared')).status, 200);
+  assert.equal((await browse('https://github.com/example/demo')).status, 200);
+
+  const pageOne = await browse(' HTTPS://GITHUB.COM/Octo/Public/?from=copy#issues ');
+  assert.deepEqual(await pageOne.json(), {
+    issues: [{ ...first, url: publicUrl + '/issues/42' }], next: 'issue-page-2',
+  });
+  const pageTwo = await browse(publicUrl, { cursor: 'issue-page-2' });
+  assert.deepEqual(await pageTwo.json(), {
+    issues: [{ ...second, url: publicUrl + '/issues/17' }], next: null,
+  });
+  assert.deepEqual(calls.at(-1), ['octo/public', 'issue-page-2']);
+  assert.deepEqual(await manifest(), initial);
 });
 
 test('given related PRs and labels, when status is projected, then open stages and development delivery are visible', () => {

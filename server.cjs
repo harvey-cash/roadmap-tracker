@@ -3,7 +3,7 @@ const fs = require('node:fs/promises');
 const { join, resolve } = require('node:path');
 const { createHash } = require('node:crypto');
 const github = require('./github.cjs');
-const { loadRegistrations, loadRoadmaps, parseIssueUrl } = require('./roadmaps.cjs');
+const { loadRegistrations, loadRoadmaps, parseIssueUrl, parseRepositoryUrl } = require('./roadmaps.cjs');
 const { openSettings } = require('./settings.cjs');
 const { definitions, isSettingValue } = require('./settings.mjs');
 
@@ -49,6 +49,7 @@ function service({
   host,
   read = github.read,
   lookupIssue = github.lookupIssue,
+  listRepositoryIssues = github.listRepositoryIssues,
   allowedRepositories = [],
   cacheDir = process.env.TRACKER_CACHE || resolve(__dirname, 'roadmap-cache'),
   refreshInterval = refreshMs,
@@ -58,12 +59,14 @@ function service({
   const configured = new Set(registry.keys());
   const allowed = new Set([...registry.values()].map(({ repository }) => repository));
   for (const value of allowedRepositories) {
-    const repo = parseIssueUrl('https://github.com/' + value + '/issues/1');
+    const repo = parseRepositoryUrl('https://github.com/' + value);
     if (!repo) throw Error('Use OWNER/REPO names in TRACKER_ALLOWED_REPOSITORIES');
     allowed.add(repo.repository);
   }
   const canShare = (repo) =>
     repo?.visibility === 'PUBLIC' || allowed.has(repo?.nameWithOwner?.toLowerCase());
+  const canShareRequestedRepository = (repo, requested) =>
+    repo?.nameWithOwner?.toLowerCase() === requested.repository && canShare(repo);
   const registryFile = join(cacheDir, 'roadmaps.json');
   const registrations = loadRegistrations(registryFile);
   const settings = openSettings(join(cacheDir, 'settings.json'));
@@ -82,7 +85,7 @@ function service({
 
   async function register(roadmap) {
     const repo = await lookupIssue(roadmap).catch(() => null);
-    if (repo?.nameWithOwner?.toLowerCase() !== roadmap.repository || !canShare(repo))
+    if (!canShareRequestedRepository(repo, roadmap))
       return [404, { error: 'Issue unavailable. Check the URL and ask your operator to verify repository access for the tracker and its GitHub account.' }];
     if (repo.issueOrPullRequest?.__typename === 'PullRequest')
       return [400, { error: 'This number belongs to a pull request. Paste a GitHub issue URL.' }];
@@ -135,6 +138,45 @@ function service({
       }),
     };
     return registration.result;
+  }
+
+  async function repositoryIssuesResponse(req, params) {
+    if (req.headers['sec-fetch-site'] === 'cross-site')
+      return [403, { error: 'Open the tracker directly to browse repository issues.' }];
+    const urls = params.getAll('repository');
+    const cursors = params.getAll('cursor');
+    const requested = urls.length === 1 && parseRepositoryUrl(urls[0].trim().split(/[?#]/, 1)[0]);
+    if (!requested)
+      return [400, { error: 'Paste a GitHub repository URL such as https://github.com/OWNER/REPO.' }];
+    const [cursor = ''] = cursors;
+    if (cursors.length > 1 || cursor.length > 512)
+      return [400, { error: 'The repository issues page is invalid. Browse the repository again.' }];
+    if (active >= refreshLimit)
+      return [503, { error: 'The tracker is busy checking GitHub. Try again in a moment.' }];
+
+    active++;
+    try {
+      const repo = await listRepositoryIssues(requested, cursor);
+      if (canShareRequestedRepository(repo, requested)) {
+        const { nodes, pageInfo } = repo.issues;
+        const next = pageInfo.hasNextPage ? pageInfo.endCursor : null;
+        if (!Array.isArray(nodes) || typeof pageInfo.hasNextPage !== 'boolean' ||
+            (pageInfo.hasNextPage && (typeof next !== 'string' || !next || next === cursor || next.length > 512)))
+          throw Error('Incomplete GitHub issue list');
+        const issues = nodes.map(({ number, title, state }) => {
+          const issue = parseIssueUrl(requested.url + '/issues/' + number);
+          if (!Number.isInteger(number) || !issue || typeof title !== 'string' || !['OPEN', 'CLOSED'].includes(state))
+            throw Error('Incomplete GitHub issue');
+          return { number, title, state, url: issue.url };
+        });
+        return [200, { issues, next }];
+      }
+    } catch {
+      // Report missing and inaccessible repositories without disclosing visibility.
+    } finally {
+      active--;
+    }
+    return [404, { error: 'Repository unavailable. Check the URL and ask your operator to verify repository access for the tracker and its GitHub account.' }];
   }
 
   const roadmapSettings = (url) => ({
@@ -271,6 +313,11 @@ function service({
       if (url.pathname === '/roadmaps') {
         res.setHeader('Content-Type', 'application/json');
         return res.end(JSON.stringify([...registry.keys()]));
+      }
+      if (url.pathname === '/repository-issues') {
+        const [status, body] = await repositoryIssuesResponse(req, url.searchParams);
+        res.writeHead(status, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify(body));
       }
       const values = url.searchParams.getAll('roadmap');
       const selected = values.length === 0 ? defaultRoadmap : parseIssueUrl(values[0]);
