@@ -41,8 +41,18 @@ retrieves, including related issues from other repositories.
   persistent, service-owned directory.
 - `TRACKER_GH` overrides the path to `gh`.
 
-See [the systemd example](deploy/roadmap-tracker.service) for a user service
-with an environment file and a persistent state directory.
+On a Linux host with systemd, use the [example user service](deploy/roadmap-tracker.service).
+
+1. Put the checkout in `$HOME/.local/share/roadmap-tracker` or set the unit's
+   `WorkingDirectory` to your checkout. Set `ExecStart` to your Node 24 path.
+2. Create `$HOME/.config/roadmap-tracker/service.env` with
+   `TRACKER_ROADMAPS="https://github.com/OWNER/REPO/issues/123"` and any
+   deployment settings from the list above.
+3. Copy the unit to `$HOME/.config/systemd/user/`, then run
+   `systemctl --user daemon-reload` and
+   `systemctl --user enable --now roadmap-tracker.service`.
+   For startup before login, enable lingering for the service account with
+   `loginctl enable-linger` if your host allows it.
 
 ## Contribute
 
