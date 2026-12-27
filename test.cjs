@@ -3,6 +3,7 @@ const { test } = require('node:test');
 const fs = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
+const { createHash } = require('node:crypto');
 const { service } = require('./server.cjs');
 const { parseIssueUrl, parseRepositoryUrl } = require('./roadmaps.cjs');
 const { listRepositoryIssues, read, status } = require('./github.cjs');
@@ -298,6 +299,87 @@ test('wave completion requires explicit closure for every assigned issue', async
   assert.equal(isWaveComplete([]), false);
   assert.equal(isWaveComplete([closed, issue(2, [], { closed: false })]), false);
   assert.equal(isWaveComplete([closed, issue(2, [], { status: 'done' })]), false);
+});
+
+test('completed wave membership is reserved before backfilling new issues', async () => {
+  const { schedule } = await import('./waves.mjs');
+  const closed = (number, after = []) => issue(number, after, { closed: true, status: 'done' });
+  const placements = ({ waves }) => waves.map((cards) => [cards[0].wave, cards.map(({ id }) => id)]);
+  const initial = [issue(1), closed(2), issue(3, [1, 2]), issue(4, [3])];
+  const previous = placements(schedule(initial, [], 3));
+  assert.deepEqual(previous, [[1, ['1', '2']], [2, ['3']], [3, ['4']]]);
+
+  const refreshed = [closed(1), closed(2), issue(3, [1, 2]), issue(4, [3]), issue(5)];
+  assert.deepEqual(placements(schedule(refreshed, [], 3, previous)), [
+    [1, ['1', '2']], [2, ['3', '5']], [3, ['4']],
+  ]);
+  assert.deepEqual(placements(schedule(refreshed, [], 1, previous)), [
+    [1, ['1', '2']], [2, ['3']], [3, ['4']], [4, ['5']],
+  ]);
+  assert.deepEqual(placements(schedule([...initial, issue(5)], [], 3, previous)), [
+    [1, ['1', '2', '5']], [2, ['3']], [3, ['4']],
+  ]);
+
+  const allClosed = [closed(1), closed(2), closed(3, [1, 2]), closed(4, [3])];
+  assert.deepEqual(placements(schedule([...allClosed, issue(5)], [], 3, previous)), [
+    ...previous, [4, ['5']],
+  ]);
+  assert.deepEqual(placements(schedule([closed(3), closed(4, [3])], [], 3, previous)), [
+    [2, ['3']], [3, ['4']],
+  ]);
+
+  const edited = [closed(1, [5]), closed(2), issue(3, [1, 2]), issue(4, [3]), issue(5)];
+  const moved = schedule(edited, [], 3, previous);
+  assert.ok(moved.byId.get('1').wave > moved.byId.get('5').wave);
+  assert.ok(moved.byId.get('3').wave > moved.byId.get('1').wave);
+  edited[4].after = ['1'];
+  const cyclic = schedule(edited, [], 3, previous);
+  assert.deepEqual(cyclic.unscheduled.map(({ id, cycle }) => [id, !!cycle]), [
+    ['1', true], ['3', false], ['4', false], ['5', true],
+  ]);
+
+  const latePrerequisite = [issue(1), issue(2, [1]), issue(3, [2]), closed(4), closed(5, [3])];
+  const released = placements(schedule(latePrerequisite, [], 2, [[3, ['4', '5']]]));
+  assert.deepEqual(released, [[1, ['1', '4']], [2, ['2']], [3, ['3']], [4, ['5']]]);
+  assert.deepEqual(placements(schedule(latePrerequisite, [], 2, released)), released);
+});
+
+test('wave history seeds from an older snapshot and survives cache loss and restart', async (t) => {
+  const dir = await fs.mkdtemp(join(tmpdir(), 'roadmap-wave-history-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const file = join(dir, createHash('sha256').update(roadmapUrl(285)).digest('hex') + '.json');
+  const previous = snapshot(selected(285), [issue(1), issue(2, [1])]);
+  await fs.writeFile(file, JSON.stringify({ at: '2000-01-01T00:00:00Z', roadmap: previous }));
+  const completed = issue(1, [], { closed: true, status: 'done' });
+  const issues = [completed, issue(2, [1]), issue(3)];
+  await fs.mkdir(file + '.waves.tmp');
+  const origin = await start(t, {
+    cacheDir: dir,
+    read: async (roadmap) => snapshot(roadmap, issues),
+  });
+  const fresh = await waitForSnapshot(origin, 285, (data) => !data.refreshing && data.roadmap);
+  assert.deepEqual(fresh.roadmap.waveHistory, [[1, ['1']], [2, ['2', '3']]]);
+  assert.equal(fresh.warning, 'Could not save wave placements');
+  assert.deepEqual(JSON.parse(await fs.readFile(file, 'utf8')).roadmap.waveHistory, fresh.roadmap.waveHistory);
+
+  await fs.rmdir(file + '.waves.tmp');
+  const recovered = await start(t, {
+    cacheDir: dir,
+    read: async (roadmap) => snapshot(roadmap, issues),
+  });
+  const settled = await waitForSnapshot(recovered, 285, (data) => !data.refreshing && data.roadmap);
+  assert.equal(settled.warning, '');
+  assert.deepEqual(settled.roadmap.waveHistory, fresh.roadmap.waveHistory);
+  await fs.unlink(file);
+
+  const restarted = await start(t, {
+    cacheDir: dir,
+    read: async (roadmap) => snapshot(roadmap, [issue(4), ...issues]),
+  });
+  const firstBoard = await waitForSnapshot(restarted, 285, (data) => !data.refreshing && data.roadmap);
+  assert.deepEqual(firstBoard.roadmap.waveHistory, [[1, ['1']], [2, ['4', '2', '3']]]);
+  const anotherBoard = await waitForSnapshot(restarted, 282, (data) => !data.refreshing && data.roadmap);
+  assert.deepEqual(anotherBoard.roadmap.waveHistory, [[1, ['4', '1', '3']], [2, ['2']]]);
 });
 
 test('given concurrent roadmap reads, when GitHub is slow or fails, then HTTP stays available and cached roadmaps stay isolated', async (t) => {

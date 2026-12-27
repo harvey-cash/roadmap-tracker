@@ -36,6 +36,8 @@ test('wave headings reflect GitHub issue closure after a refresh', async (t) => 
   const stillOpen = rawIssue(4, 'OPEN');
   const cyclic = rawIssue(5, 'CLOSED', 'COMPLETED');
   const otherCyclic = rawIssue(6, 'CLOSED', 'COMPLETED');
+  const newIssue = rawIssue(7, 'OPEN');
+  let added = false;
   const node = (issue, blockers = [], pulls = []) => ({
     ...issue,
     blockedBy: connection(blockers),
@@ -52,7 +54,9 @@ test('wave headings reflect GitHub issue closure after a refresh', async (t) => 
           repository: {
             issue: {
               title: 'Fixture roadmap',
-              subIssues: connection([first, cancelled, third, stillOpen, cyclic, otherCyclic]),
+              subIssues: connection([
+                first, cancelled, third, stillOpen, cyclic, otherCyclic, ...(added ? [newIssue] : []),
+              ]),
             },
           },
         };
@@ -66,6 +70,7 @@ test('wave headings reflect GitHub issue closure after a refresh', async (t) => 
           node(stillOpen, [cancelled], [merged]),
           node(cyclic, [otherCyclic]),
           node(otherCyclic, [cyclic]),
+          ...(added ? [node(newIssue)] : []),
         ],
       };
     }),
@@ -85,6 +90,16 @@ test('wave headings reflect GitHub issue closure after a refresh', async (t) => 
   assert.equal(await page.getByRole('heading', { name: 'Held', exact: true }).count(), 1);
   assert.equal(await page.locator('[data-issue="4"][data-s="done"]').count(), 1);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
+
+  added = true;
+  await new Promise((resolve) => setTimeout(resolve, 1100));
+  await page.clock.fastForward(60000);
+  const newCard = page.locator('[data-wave="2"] [data-issue="7"]');
+  await newCard.waitFor();
+  assert.equal(await page.locator('[data-wave="1"] .node').count(), 2);
+  await page.reload();
+  await newCard.waitFor();
+  assert.equal(await complete.count(), 1);
 
   first.state = 'OPEN';
   first.stateReason = 'REOPENED';
