@@ -1,15 +1,14 @@
 ---
 name: implement-autonomously
-description: Implement an approved Roadmap Tracker issue in its task worktree, publish after acceptance, and verify review repairs.
+description: Implement an approved issue or plan in its task worktree, publish after acceptance, and verify review repairs.
 ---
 
 # Implement
 
-1. Read the issue or plan and inspect the nearby code, tests, and repository
-   guidance. Confirm the supplied base, branch, and worktree before editing.
-   For runtime changes, follow the [runtime verification guidance](../../../docs/verification.md#runtime-changes).
+1. Read the issue or plan, repository guidance, and related files and checks.
+   Confirm the supplied base, branch, and worktree before editing.
 2. Implement the acceptance criteria and run the
-   [focused checks](../../../docs/verification.md#local-verification).
+   [focused checks](../orchestrate/references/verification.md#local-verification).
    Report the diff, criterion-by-criterion evidence, commands, tested
    revision and dirty paths, and remaining gaps. Wait for the Orchestrator
    to accept the work and authorize publication.

@@ -1,6 +1,6 @@
 ---
 name: orchestrate
-description: Deliver an approved Roadmap Tracker GitHub issue or plan through delegated implementation, independent review, and a verified pull request for human merge.
+description: Deliver an approved GitHub issue or plan through delegated implementation, independent review, and a verified pull request for human merge.
 ---
 
 # Orchestrate an issue or approved plan
@@ -32,7 +32,7 @@ resumed session can continue from the last completed step.
    and push the accepted changes. Confirm the published SHA.
 3. Use [create-pr](../create-pr/SKILL.md) to open or update the draft PR and
    confirm the closing link for a linked issue. Record the published head and
-   test evidence in the PR.
+   verification evidence in the PR.
 
 ## Review and repair
 
@@ -46,19 +46,20 @@ resumed session can continue from the last completed step.
    third-round repair, have the Reviewer verify those repairs and affected
    paths. Leave remaining required findings on the draft for handoff.
 3. Reconcile relevant feedback and revision changes using the
-   [revision guidance](../../../docs/verification.md#when-revisions-change).
+   [revision guidance](references/verification.md#when-revisions-change).
    Leave the PR in draft if independent review coverage is incomplete.
 
 ## Verify and hand off
 
-1. Delegate monitoring of the [full PR workflow](../../../docs/verification.md#verify-the-pull-request-run)
-   to a CI subagent. Give it the PR and live revisions. Reuse a matching run.
-   Diagnose failures and send required repairs through review again.
+1. Delegate [PR verification](references/verification.md#verify-the-pull-request-checks)
+   to a CI subagent. Give it the PR, live revisions, and required checks. Reuse
+   matching runs and record which checks apply. Diagnose failures and send
+   required repairs through review again.
 2. Immediately before marking ready, re-read feedback, live revisions, and
-   the verified run. Confirm that review and CI cover the live revisions and
-   all required findings are resolved. Keep the PR in draft while a gate is
-   blocked. Report approval requests or missing access to the operator.
+   the check results. Confirm that review and applicable checks cover the live
+   revisions and all required findings are resolved. Keep the PR in draft while
+   a readiness gate is blocked. Report approval requests or missing access.
 3. Recheck for new feedback or revision changes at handoff. Put the review
-   report, repair evidence, and CI run on the PR. Return the PR URL, branch,
-   worktree, reviewed head and base, and any outstanding gates. The merge
+   report, repair evidence, and check results on the PR. Return the PR URL,
+   branch, worktree, reviewed head and base, and any outstanding gates. The merge
    owner checks for later feedback and moving refs before merging.
