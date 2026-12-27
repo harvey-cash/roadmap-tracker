@@ -50,9 +50,8 @@ uses the first published SemVer release whose tag contains the merge commit
 reported by GitHub. If an earlier candidate cannot be checked, the state
 stays unknown. Release reads have their own seven-second and 20-call limits
 within the board refresh budget. The tracker caches release catalogs and
-commit comparisons in memory. A snapshot may omit this field on older
-installations or return null when the evidence would exceed the snapshot
-size limit.
+commit comparisons in memory. Older snapshots and snapshots where release
+data would exceed the size limit omit this field.
 
 ## Run on a server
 

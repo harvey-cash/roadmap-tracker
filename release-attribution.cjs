@@ -8,7 +8,7 @@ const semver = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([\da-zA-Z-]+(?:\
 const commitOid = /^[a-f0-9]{40}$/;
 
 function isSemVer(tag) {
-  if (typeof tag !== 'string' || tag.length > 200 || tag !== tag.trim()) return false;
+  if (typeof tag !== 'string' || tag !== tag.trim()) return false;
   const match = semver.exec(tag);
   return Boolean(match && !match[4]?.split('.').some((part) => /^0\d+$/.test(part)));
 }

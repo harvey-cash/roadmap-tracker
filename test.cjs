@@ -366,7 +366,7 @@ test('release attribution uses commit membership across published SemVer release
     tagName, isDraft, publishedAt: day === null ? null : '2026-01-' + day + 'T00:00:00Z',
     tagCommit: { oid: sha.repeat(40) },
   });
-  const first = release('v1.0.1', '04', '1');
+  const first = release('v1.0.1+' + 'maintenance'.repeat(19), '04', '1');
   const late = release('v1.2.0', '06', '2');
   const earlier = release('v1.1.0-rc.1+review', '03', '3');
   const calls = [];
@@ -511,15 +511,20 @@ test('release lookup budget yields unknowns and later refreshes reuse comparison
 test('release metadata cannot make an otherwise valid snapshot too large', async (t) => {
   const dir = await fs.mkdtemp(join(tmpdir(), 'tracker-release-size-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const core = snapshot(selected(285), [issue(1)]);
+  const byteLimit = 1024 * 1024;
+  const initialSize = Buffer.byteLength(JSON.stringify({ ...core, waveHistory: [[1, ['1']]] }));
   const origin = await start(t, {
     cacheDir: dir,
-    read: async (roadmap) => ({
-      ...snapshot(roadmap, [issue(1)]),
-      releaseAttributions: { '1': 'a'.repeat(1024 * 1024) },
+    read: async () => ({
+      ...core,
+      title: core.title + 'a'.repeat(byteLimit - initialSize - 1),
+      releaseAttributions: { '1': [{ number: 4, repository: 'example/demo', state: 'unknown' }] },
     }),
   });
   const data = await waitForSnapshot(origin, 285, (result) => result.roadmap && !result.refreshing);
-  assert.equal(data.roadmap.releaseAttributions, null);
+  assert.equal(Object.hasOwn(data.roadmap, 'releaseAttributions'), false);
+  assert.equal(Buffer.byteLength(JSON.stringify(data.roadmap)), byteLimit - 1);
   assert.equal(data.roadmap.issues[0].number, 1);
 });
 
