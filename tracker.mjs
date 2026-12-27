@@ -500,17 +500,66 @@ async function update() {
   }
   setTimeout(update, retry);
 }
+function boardUrl(url) {
+  return '/?' + new URLSearchParams({ roadmap: url });
+}
+
 async function showRoadmaps() {
   const response = await fetch('/roadmaps', { signal: AbortSignal.timeout(10000) });
   const urls = await response.json();
-  if (urls.length < 2) return;
   const nav = document.getElementById('roadmaps');
   for (const url of urls) {
     const item = element('a', nav, '', new URL(url).pathname.slice(1).replace('/issues/', ' #'));
-    item.href = '/?' + new URLSearchParams({ roadmap: url });
+    item.href = boardUrl(url);
     if (url === (roadmap || urls[0])) item.setAttribute('aria-current', 'page');
   }
   nav.hidden = false;
 }
+
+const dialog = document.getElementById('roadmap-dialog');
+const form = document.getElementById('roadmap-form');
+const input = document.getElementById('roadmap-url');
+const error = document.getElementById('roadmap-error');
+const saveRoadmap = document.getElementById('save-roadmap');
+const cancelRoadmap = document.getElementById('cancel-roadmap');
+
+document.getElementById('add-roadmap').addEventListener('click', () => dialog.showModal());
+cancelRoadmap.addEventListener('click', () => dialog.close());
+dialog.addEventListener('cancel', (event) => {
+  if (saveRoadmap.disabled) event.preventDefault();
+});
+dialog.addEventListener('close', () => {
+  form.reset();
+  error.textContent = '';
+});
+form.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (saveRoadmap.disabled) return;
+  saveRoadmap.disabled = cancelRoadmap.disabled = true;
+  input.readOnly = true;
+  saveRoadmap.textContent = 'Checking GitHub…';
+  error.textContent = '';
+  try {
+    const response = await fetch('/roadmaps', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: input.value }),
+      signal: AbortSignal.timeout(15000),
+    });
+    const data = await response.json();
+    if (response.ok && data.url) {
+      location.assign(boardUrl(data.url));
+      return;
+    }
+    error.textContent = data.error || 'The tracker is unavailable. Try again in a moment.';
+  } catch {
+    error.textContent = 'Could not reach the tracker. Try again in a moment.';
+  }
+  saveRoadmap.disabled = cancelRoadmap.disabled = false;
+  input.readOnly = false;
+  saveRoadmap.textContent = 'Add roadmap';
+  input.focus();
+});
+
 showRoadmaps().catch(() => {});
 update();

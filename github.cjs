@@ -4,9 +4,10 @@ const approvalLabel = 'human-review-required';
 const limit = { children: 200, blockedBy: 100, labels: 100, closedByPullRequestsReferences: 100 };
 const pageSize = 25;
 const batchSize = 16;
-const fields = 'id number title state stateReason repository{nameWithOwner}';
+const repositoryFields = 'nameWithOwner visibility';
+const fields = 'id number title state stateReason repository{' + repositoryFields + '}';
 const pullFields =
-  'number state isDraft repository{nameWithOwner} commits(last:1){nodes{commit{statusCheckRollup{state}}}}';
+  'number state isDraft repository{' + repositoryFields + '} commits(last:1){nodes{commit{statusCheckRollup{state}}}}';
 const selection = {
   blockedBy: fields,
   labels: 'name',
@@ -111,8 +112,21 @@ async function request(query, signal) {
   return data;
 }
 
-async function read(roadmap, graphql = request) {
-  const { owner, name, number, path, repository } = roadmap;
+function repositoryField({ owner, name }) {
+  return 'repository(owner:' + JSON.stringify(owner) + ',name:' + JSON.stringify(name) + ')';
+}
+
+async function lookupIssue(roadmap, graphql = request) {
+  const { repository } = await graphql(
+    '{' + repositoryField(roadmap) + '{' + repositoryFields +
+      ' issueOrPullRequest(number:' + roadmap.number + '){__typename}}}',
+    AbortSignal.timeout(10000),
+  );
+  return repository;
+}
+
+async function read(roadmap, graphql = request, canShare) {
+  const { number, path, repository } = roadmap;
   const signal = AbortSignal.timeout(40000);
   let requests = 0;
   const get = (query) => {
@@ -123,9 +137,11 @@ async function read(roadmap, graphql = request) {
   let title;
   do {
     const { repository: repo } = await get(
-      `{repository(owner:${JSON.stringify(owner)},name:${JSON.stringify(name)}){issue(number:${number}){title ${connection('subIssues', children.cursor)}}}}`,
+      `{${repositoryField(roadmap)}{${repositoryFields} issue(number:${number}){title ${connection('subIssues', children.cursor)}}}}`,
     );
     if (!repo?.issue) throw Error('Roadmap unavailable on GitHub');
+    if (canShare && (repo.nameWithOwner?.toLowerCase() !== repository || !canShare(repo)))
+      throw Error('Roadmap repository is unavailable to this tracker');
     title = repo.issue.title;
     appendPage(children, repo.issue.subIssues, limit.children);
   } while (children.cursor);
@@ -143,6 +159,7 @@ async function read(roadmap, graphql = request) {
     if (nodes?.length !== batch.length) throw Error('Incomplete GitHub children');
     for (const [index, node] of nodes.entries()) {
       if (node?.id !== batch[index]) throw Error('Incomplete GitHub child');
+      if (canShare && !canShare(node.repository)) continue;
       const item = { node, connections: {} };
       for (const name of names) {
         const acc = accumulator();
@@ -175,7 +192,9 @@ async function read(roadmap, graphql = request) {
   let edgeCount = 0;
   const issues = items.map(({ node, connections }) => {
     const issue = issueView(node, repository);
-    const blockers = connections.blockedBy.nodes;
+    const blockers = canShare
+      ? connections.blockedBy.nodes.filter((blocker) => canShare(blocker.repository))
+      : connections.blockedBy.nodes;
     edgeCount += blockers.length;
     if (edgeCount > 2000) throw Error('Roadmap exceeds tracker dependency limit (2000)');
     const after = blockers.map((blocker) => {
@@ -190,7 +209,9 @@ async function read(roadmap, graphql = request) {
     });
     if (new Set(after).size !== after.length) throw Error('Duplicated GitHub blockers');
     const labels = connections.labels.nodes.map((label) => label.name).sort();
-    const pulls = connections.closedByPullRequestsReferences.nodes;
+    const pulls = canShare
+      ? connections.closedByPullRequestsReferences.nodes.filter((pull) => canShare(pull.repository))
+      : connections.closedByPullRequestsReferences.nodes;
     return {
       ...issue,
       after: after.sort(),
@@ -208,4 +229,4 @@ async function read(roadmap, graphql = request) {
   };
 }
 
-module.exports = { read, status };
+module.exports = { lookupIssue, read, status };

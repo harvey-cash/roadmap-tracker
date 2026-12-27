@@ -3,7 +3,7 @@ const fs = require('node:fs/promises');
 const { join, resolve } = require('node:path');
 const { createHash } = require('node:crypto');
 const github = require('./github.cjs');
-const { loadRoadmaps, parseIssueUrl } = require('./roadmaps.cjs');
+const { loadRegistrations, loadRoadmaps, parseIssueUrl } = require('./roadmaps.cjs');
 
 const cacheLimit = 12;
 const refreshLimit = 2;
@@ -24,15 +24,106 @@ function service({
   roadmaps,
   host,
   read = github.read,
+  lookupIssue = github.lookupIssue,
+  allowedRepositories = [],
   cacheDir = process.env.TRACKER_CACHE || resolve(__dirname, 'roadmap-cache'),
   refreshInterval = refreshMs,
 } = {}) {
   const registry = loadRoadmaps(roadmaps);
   const defaultRoadmap = registry.values().next().value;
-  const manifest = JSON.stringify([...registry.keys()]);
+  const configured = new Set(registry.keys());
+  const allowed = new Set([...registry.values()].map(({ repository }) => repository));
+  for (const value of allowedRepositories) {
+    const repo = parseIssueUrl('https://github.com/' + value + '/issues/1');
+    if (!repo) throw Error('Use OWNER/REPO names in TRACKER_ALLOWED_REPOSITORIES');
+    allowed.add(repo.repository);
+  }
+  const canShare = (repo) =>
+    repo?.visibility === 'PUBLIC' || allowed.has(repo?.nameWithOwner?.toLowerCase());
+  const registryFile = join(cacheDir, 'roadmaps.json');
+  const registrations = loadRegistrations(registryFile);
+  for (const [url, roadmap] of registrations)
+    if (!registry.has(url) && (!roadmap.restricted || allowed.has(roadmap.repository)))
+      registry.set(url, roadmap);
+
+  let registration;
   const states = new Map();
   let active = 0;
-  const file = (number) => join(cacheDir, version(number) + '.json');
+  const sharePolicy = JSON.stringify([...allowed].sort());
+  const file = (number) => join(
+    cacheDir,
+    version(configured.has(number) ? number : JSON.stringify([number, sharePolicy])) + '.json',
+  );
+
+  async function register(roadmap) {
+    const repo = await lookupIssue(roadmap).catch(() => null);
+    if (repo?.nameWithOwner?.toLowerCase() !== roadmap.repository || !canShare(repo))
+      return [404, { error: 'Issue unavailable. Check the URL and ask your operator to verify repository access for the tracker and its GitHub account.' }];
+    if (repo.issueOrPullRequest?.__typename === 'PullRequest')
+      return [400, { error: 'This number belongs to a pull request. Paste a GitHub issue URL.' }];
+    if (repo.issueOrPullRequest?.__typename !== 'Issue')
+      return [404, { error: 'Issue unavailable. Check that the issue exists and the tracker’s GitHub account can read it.' }];
+
+    const entry = { ...roadmap, restricted: repo.visibility !== 'PUBLIC' };
+    const saved = [...registrations.values()].filter(({ url }) => url !== entry.url);
+    saved.push(entry);
+    try {
+      await fs.mkdir(cacheDir, { recursive: true, mode: 0o700 });
+      await fs.writeFile(
+        registryFile + '.tmp',
+        JSON.stringify(saved.map(({ url, restricted }) => ({ url, restricted }))) + '\n',
+        { mode: 0o600 },
+      );
+      await fs.rename(registryFile + '.tmp', registryFile);
+    } catch {
+      return [503, { error: 'Could not save the roadmap. Ask your operator to check the tracker’s storage, then try again.' }];
+    }
+    registrations.set(entry.url, entry);
+    registry.set(entry.url, entry);
+    return [201, { url: entry.url }];
+  }
+
+  async function registrationResponse(req) {
+    const requestHost = req.headers.host;
+    if (
+      !['http://' + requestHost, 'https://' + requestHost].includes(req.headers.origin) ||
+      (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin')
+    )
+      return [403, { error: 'Open the tracker directly to add a roadmap.' }];
+    if (req.headers['content-type'] !== 'application/json')
+      return [415, { error: 'Send the roadmap URL as JSON.' }];
+    const chunks = [];
+    let bytes = 0;
+    for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+      bytes += chunk.length;
+      if (bytes > 2048) return [413, { error: 'The roadmap submission is too long.' }];
+      chunks.push(chunk);
+    }
+    let value;
+    try {
+      value = JSON.parse(Buffer.concat(chunks).toString('utf8'))?.url;
+    } catch {
+      return [400, { error: 'Send a valid roadmap URL in the JSON request.' }];
+    }
+    const input = typeof value === 'string' ? value.trim().split(/[?#]/, 1)[0] : '';
+    if (/^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\//i.test(input))
+      return [400, { error: 'Paste a GitHub issue URL instead of a pull request URL.' }];
+    const roadmap = parseIssueUrl(input);
+    if (!roadmap) return [400, { error: 'Paste a GitHub issue URL such as https://github.com/OWNER/REPO/issues/123.' }];
+    if (registry.has(roadmap.url)) return [200, { url: roadmap.url }];
+    if (registration?.url === roadmap.url) return registration.result;
+    if (registration || active >= refreshLimit)
+      return [503, { error: 'The tracker is busy checking GitHub. Try again in a moment.' }];
+    active++;
+    registration = {
+      url: roadmap.url,
+      result: register(roadmap).finally(() => {
+        registration = null;
+        active--;
+      }),
+    };
+    return registration.result;
+  }
 
   function getState(number) {
     let state = states.get(number);
@@ -91,7 +182,7 @@ function service({
   async function refresh(number, state) {
     try {
       const target = registry.get(number);
-      const data = await read(target);
+      const data = await read(target, undefined, configured.has(number) ? undefined : canShare);
       if (data.path !== target.path || data.number !== target.number)
         throw Error('Unexpected GitHub roadmap');
       const body = JSON.stringify(data);
@@ -120,15 +211,24 @@ function service({
       res.writeHead(403);
       return res.end();
     }
-    if (req.method !== 'GET' || !req.url?.startsWith('/') || req.url.startsWith('//')) {
+    if (!req.url?.startsWith('/') || req.url.startsWith('//')) {
       res.writeHead(405);
       return res.end();
     }
     try {
       const url = new URL(req.url, 'http://localhost');
+      if (req.method === 'POST' && url.pathname === '/roadmaps') {
+        const [status, body] = await registrationResponse(req);
+        res.writeHead(status, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify(body));
+      }
+      if (req.method !== 'GET') {
+        res.writeHead(405);
+        return res.end();
+      }
       if (url.pathname === '/roadmaps') {
         res.setHeader('Content-Type', 'application/json');
-        return res.end(manifest);
+        return res.end(JSON.stringify([...registry.keys()]));
       }
       const values = url.searchParams.getAll('roadmap');
       const selected = values.length === 0 ? defaultRoadmap : parseIssueUrl(values[0]);
@@ -196,6 +296,7 @@ if (require.main === module) {
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw Error('Invalid tracker port');
   service({
     roadmaps: (process.env.TRACKER_ROADMAPS || '').trim().split(/\s+/).filter(Boolean),
+    allowedRepositories: (process.env.TRACKER_ALLOWED_REPOSITORIES || '').trim().split(/\s+/).filter(Boolean),
     host: process.env.TRACKER_HOST,
   }).listen(port, 'localhost');
 }

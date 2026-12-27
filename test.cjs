@@ -147,6 +147,50 @@ test('given incomplete, unstable or oversized responses, when read, then a full 
   );
 });
 
+test('given restricted linked repositories, when a registered board is read, then only authorized data is projected', async () => {
+  const publicRepo = { ...repo, visibility: 'PUBLIC' };
+  const privateRepo = { nameWithOwner: 'example/private', visibility: 'PRIVATE' };
+  const approvedRepo = { nameWithOwner: 'example/approved', visibility: 'INTERNAL' };
+  const canShare = (repository) => repository.visibility === 'PUBLIC' || repository === approvedRepo;
+  const publicChild = {
+    ...rawIssue(10),
+    repository: publicRepo,
+    blockedBy: page([
+      { ...rawIssue(51), repository: privateRepo },
+      { ...rawIssue(52), repository: approvedRepo },
+    ]),
+    labels: page([]),
+    closedByPullRequestsReferences: page([{ ...pull('MERGED'), repository: privateRepo }]),
+  };
+  const privateChild = {
+    ...rawIssue(11),
+    repository: privateRepo,
+    blockedBy: page([]),
+    labels: page([]),
+    closedByPullRequestsReferences: page([]),
+  };
+  const graph = await read(selected(285), async (query) =>
+    query.includes('subIssues')
+      ? {
+          repository: {
+            ...publicRepo,
+            issue: { title: 'Public roadmap', subIssues: page([{ id: '10' }, { id: '11' }]) },
+          },
+        }
+      : { nodes: [publicChild, privateChild] }, canShare);
+  assert.deepEqual(graph.issues.map(({ number }) => number), [10]);
+  assert.equal(graph.issues[0].status, 'todo');
+  assert.deepEqual(graph.issues[0].after, ['example/approved#52']);
+  assert.deepEqual(graph.external.map(({ number }) => number), [52]);
+  assert.doesNotMatch(JSON.stringify(graph), /example\/private/);
+  await assert.rejects(
+    read(selected(285), async () => ({
+      repository: { ...publicRepo, visibility: 'PRIVATE', issue: { title: 'Private roadmap' } },
+    }), canShare),
+    /unavailable to this tracker/,
+  );
+});
+
 test('given a wide graph, review holds, external blockers and cycles, when scheduled, then every wave and hold is valid', async () => {
   const { schedule } = await import('./waves.mjs');
   const many = Array.from({ length: 200 }, (_, i) => issue(i + 100));
@@ -220,4 +264,99 @@ test('given concurrent roadmap reads, when GitHub is slow or fails, then HTTP st
   const cached = await waitForSnapshot(offline, 282, (data) => data.warning);
   assert.equal(cached.roadmap.issues[0].id, '283');
   assert.equal((await waitForSnapshot(offline, 999, (data) => data.warning)).roadmap, undefined);
+});
+
+function submitRoadmap(origin, url, headers = {}) {
+  return fetch(origin + '/roadmaps', {
+    method: 'POST',
+    headers: { Origin: origin, 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify({ url }),
+  });
+}
+
+test('given pasted roadmap URLs, when registered, then access is enforced and successful entries survive restart', async (t) => {
+  const dir = await fs.mkdtemp(join(tmpdir(), 'roadmap-registration-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const calls = [];
+  const publicIssue = 'https://github.com/octo/public/issues/42';
+  const privateIssue = 'https://github.com/octo/secret/issues/42';
+  const allowedIssue = 'https://github.com/octo/shared/issues/42';
+  const options = {
+    cacheDir: dir,
+    allowedRepositories: ['Octo/Shared'],
+    read: async (roadmap) => snapshot(roadmap),
+    lookupIssue: async ({ number, repository }) => {
+      calls.push(repository);
+      if (number === 99) throw Error('GitHub access failed');
+      return {
+        nameWithOwner: repository === 'octo/moved' ? 'octo/secret' : repository,
+        visibility: repository === 'octo/public' ? 'PUBLIC' : 'PRIVATE',
+        issueOrPullRequest: { __typename: number === 17 ? 'PullRequest' : 'Issue' },
+      };
+    },
+  };
+  const origin = await start(t, options);
+  const manifest = (base) => fetch(base + '/roadmaps').then((response) => response.json());
+  const before = await manifest(origin);
+  const submit = (url, headers) => submitRoadmap(origin, url, headers);
+  assert.equal((await submit(publicIssue, { Origin: 'https://other.example' })).status, 403);
+  assert.equal((await submit('https://github.com/octo/public/pull/17')).status, 400);
+  assert.equal((await submit('https://example.com/octo/public/issues/42')).status, 400);
+  assert.equal((await submit('x'.repeat(2048))).status, 413);
+  assert.deepEqual(calls, []);
+  assert.equal((await submit('https://github.com/octo/public/issues/17')).status, 400);
+  const denied = await submit(privateIssue);
+  const missing = await submit('https://github.com/octo/public/issues/99');
+  assert.equal(denied.status, 404);
+  assert.equal(missing.status, 404);
+  assert.deepEqual(await denied.json(), await missing.json());
+  assert.equal((await submit('https://github.com/octo/moved/issues/42')).status, 404);
+  assert.deepEqual(await manifest(origin), before);
+  assert.equal((await submit(before[0])).status, 200);
+
+  const results = await Promise.all([
+    submit('  HTTPS://GITHUB.COM/Octo/Public/issues/42/?from=copy#issuecomment-1  '),
+    submit(publicIssue),
+  ]);
+  assert.ok(results.some(({ status }) => status === 201));
+  for (const response of results) {
+    assert.ok(response.ok);
+    assert.deepEqual(await response.json(), { url: publicIssue });
+  }
+  assert.equal(calls.filter((name) => name === 'octo/public').length, 3);
+  assert.equal((await submit(allowedIssue)).status, 201);
+  const after = [...before, publicIssue, allowedIssue];
+  assert.deepEqual(await manifest(origin), after);
+  const board = (url) => '/?' + new URLSearchParams({ roadmap: url });
+  assert.equal((await fetch(origin + board(publicIssue))).status, 200);
+  assert.equal((await fetch(origin + board(privateIssue))).status, 404);
+
+  const restarted = await start(t, options);
+  assert.deepEqual(await manifest(restarted), after);
+  assert.equal((await submitRoadmap(restarted, publicIssue)).status, 200);
+  const revoked = await start(t, { ...options, allowedRepositories: [] });
+  assert.deepEqual(await manifest(revoked), [...before, publicIssue]);
+  assert.equal((await fetch(revoked + board(allowedIssue))).status, 404);
+});
+
+test('given a registry write failure, when registration is retried, then only the saved registration becomes visible', async (t) => {
+  const dir = await fs.mkdtemp(join(tmpdir(), 'roadmap-registration-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const blockedPath = join(dir, 'roadmaps.json.tmp');
+  await fs.mkdir(blockedPath);
+  const origin = await start(t, {
+    cacheDir: dir,
+    lookupIssue: async ({ repository }) => ({
+      nameWithOwner: repository,
+      visibility: 'PUBLIC',
+      issueOrPullRequest: { __typename: 'Issue' },
+    }),
+  });
+  const target = 'https://github.com/octo/public/issues/42';
+  assert.equal((await submitRoadmap(origin, target)).status, 503);
+  const board = origin + '/?' + new URLSearchParams({ roadmap: target });
+  assert.equal((await fetch(board)).status, 404);
+  await fs.rmdir(blockedPath);
+  assert.equal((await submitRoadmap(origin, target)).status, 201);
+  assert.equal((await fetch(board)).status, 200);
 });

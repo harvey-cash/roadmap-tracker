@@ -143,3 +143,59 @@ test('given a live board, when membership and dependencies change, then both vie
   assert.equal(await page.locator('[data-issue="31"]').count(), 1);
   assert.deepEqual(failures, []);
 });
+
+test('given the add-roadmap form, when a URL is submitted, then errors keep the board and success opens a shared tab', async (t) => {
+  const dir = await fs.mkdtemp(join(tmpdir(), 'roadmap-browser-registration-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const initial = 'https://github.com/example/demo/issues/285';
+  const added = 'https://github.com/octo/other/issues/42';
+  const server = service({
+    roadmaps: [initial],
+    cacheDir: dir,
+    read: async ({ number, path }) => ({
+      number, path, title: 'Roadmap ' + number, issues: [], external: [],
+    }),
+    lookupIssue: async ({ repository }) => ({
+      nameWithOwner: repository, visibility: 'PUBLIC', issueOrPullRequest: { __typename: 'Issue' },
+    }),
+  });
+  await new Promise((resolve) => server.listen(0, 'localhost', resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const origin = 'http://localhost:' + server.address().port;
+  const page = await browser.newPage({ viewport: { width: 375, height: 812 } });
+  page.setDefaultTimeout(10000);
+  await page.goto(origin);
+  await page.getByRole('heading', { name: 'Roadmap 285' }).waitFor();
+  const dialog = page.getByRole('dialog', { name: 'Add roadmap' });
+  const nav = page.getByRole('navigation', { name: 'Tracked roadmaps' });
+  const open = () => page.getByRole('button', { name: 'Add roadmap' }).click();
+  const submit = async (url) => {
+    await dialog.getByLabel('GitHub issue URL').fill(url);
+    await dialog.getByRole('button', { name: 'Add roadmap' }).click();
+  };
+
+  await open();
+  assert.equal(await dialog.getByLabel('GitHub issue URL').evaluate((input) => input === document.activeElement), true);
+  await submit('https://github.com/octo/other/pull/42');
+  await dialog.getByRole('alert').getByText(/pull request URL/).waitFor();
+  assert.equal(page.url(), origin + '/');
+  assert.equal(await page.locator('#roadmaps a').count(), 1);
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await page.getByRole('heading', { name: 'Roadmap 285' }).waitFor();
+
+  await open();
+  await submit('https://github.com/Octo/Other/issues/42/');
+  await page.getByRole('heading', { name: 'Roadmap 42' }).waitFor();
+  assert.equal(new URL(page.url()).searchParams.get('roadmap'), added);
+  await nav.getByRole('link', { name: 'octo/other #42', current: 'page' }).waitFor();
+  await page.reload();
+  await nav.getByRole('link', { name: 'octo/other #42', current: 'page' }).waitFor();
+
+  await open();
+  await submit(initial);
+  await nav.getByRole('link', { name: 'example/demo #285', current: 'page' }).waitFor();
+  await page.getByRole('heading', { name: 'Roadmap 285' }).waitFor();
+  assert.equal(await nav.getByRole('link').count(), 2);
+});
