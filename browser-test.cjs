@@ -373,3 +373,82 @@ test('given settings, when the wave limit changes, then scheduled and held cards
   assert.equal(await firstWave.count(), 3);
   assert.equal(await heldRows.count(), 3);
 });
+
+test('cards summarize outstanding blockers and details link every blocker', async (t) => {
+  const dir = await fs.mkdtemp(join(tmpdir(), 'roadmap-browser-blockers-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const repository = 'integration-platform-team/compatibility-and-release-validation-tools';
+  const external = makeIssue(80, [], {
+    id: repository + '#80',
+    path: '/' + repository + '/issues/80',
+    title: 'Run compatibility checks on the deployment artifacts before the next release',
+  });
+  let resolved = false;
+  const server = service({
+    roadmaps: ['https://github.com/example/demo/issues/285'],
+    cacheDir: dir,
+    refreshInterval: 1000,
+    read: async ({ number, path }) => {
+      const blockerStatus = resolved ? 'done' : 'todo';
+      return {
+        number, path, title: 'Fixture roadmap',
+        issues: [
+          makeIssue(1, [], { status: blockerStatus }),
+          makeIssue(2, [1], { status: 'done' }),
+          makeIssue(3, [], { status: 'done', reviewRequired: !resolved }),
+          makeIssue(4, [2, external.id, 3, 5]),
+          makeIssue(5, [], { status: blockerStatus }),
+          makeIssue(6, [7]),
+          makeIssue(7, [6]),
+          makeIssue(8, [6]),
+          makeIssue(9, [5], { cancelled: true }),
+        ],
+        external: [{ ...external, status: blockerStatus }],
+      };
+    },
+  });
+  await new Promise((resolve) => server.listen(0, 'localhost', resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+  page.setDefaultTimeout(10000);
+  await page.clock.install();
+  await page.goto('http://localhost:' + server.address().port);
+
+  const card = page.locator('[data-issue="4"]');
+  const summaryText = 'Blocked by ' + external.id + ' · #3 (approval) · #5 · 1 more';
+  const summary = card.getByText(summaryText);
+  await summary.waitFor();
+  assert.ok((await card.getAttribute('aria-label')).includes(summaryText));
+  assert.equal(await page.locator('[data-issue="6"]').getByText('Dependency cycle').isVisible(), true);
+  assert.equal(await page.locator('[data-issue="8"]').getByText('Depends on a cycle').isVisible(), true);
+  assert.equal(await page.locator('[data-issue="9"]').getByText('Closed without completion').isVisible(), true);
+  assert.equal(await page.locator('[data-issue="9"]').getByText(/Blocked by/).count(), 0);
+
+  await page.setViewportSize({ width: 375, height: 812 });
+  assert.equal(await summary.isVisible(), true);
+  assert.equal(await card.getByText('After #2').isVisible(), true);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
+  await card.focus();
+  await page.keyboard.press('Enter');
+  const detail = page.locator('#info');
+  const links = detail.locator('.refs').filter({ has: page.getByText('Blocked by', { exact: true }) });
+  const externalLink = external.id + ' ' + external.title;
+  assert.deepEqual(await links.getByRole('link').allTextContents(), [
+    externalLink + ' · Outstanding',
+    '#3 Fixture issue 3 · Approval outstanding',
+    '#5 Fixture issue 5',
+    '#1 Fixture issue 1',
+  ]);
+  assert.equal(await links.getByRole('link').first().getAttribute('href'), 'https://github.com' + external.path);
+  assert.equal(await detail.evaluate((node) => node.scrollWidth), await detail.evaluate((node) => node.clientWidth));
+  assert.equal(await detail.getByRole('link', { name: /#2 Fixture issue 2/ }).count(), 1);
+
+  resolved = true;
+  await new Promise((resolve) => setTimeout(resolve, 1100));
+  await page.clock.fastForward(60000);
+  await summary.waitFor({ state: 'hidden' });
+  assert.equal(await links.count(), 0);
+  assert.equal(await detail.getByRole('link', { name: externalLink }).count(), 1);
+});

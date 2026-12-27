@@ -167,14 +167,16 @@ function render(snapshot, waveLimit) {
   let edges = [];
   let hovered = null;
 
-  function waitingText(issue) {
+  function issueStateText(issue) {
     if (issue.cycle) return 'Dependency cycle';
     if (!issue.wave) return 'Depends on a cycle';
     if (issue.cancelled) return 'Closed without completion';
     if (issue.ready) return 'Ready to start';
-    if (issue.waiting.length)
-      return 'Waiting for ' + issue.waiting.map((id) => name(reference(id))).join(', ');
     return labels[issue.status];
+  }
+
+  function blockers(issue) {
+    return issue.cancelled || issue.status === 'done' ? [] : issue.waiting;
   }
 
   function makeRow(cards, wave) {
@@ -190,6 +192,14 @@ function render(snapshot, waveLimit) {
     }
     const track = element('div', row, 'track');
     cards.forEach((issue) => {
+      const waiting = blockers(issue);
+      const shown = waiting.slice(0, 3).map((id) => {
+        const dependency = reference(id);
+        return name(dependency) + (dependency?.reviewRequired ? ' (approval)' : '');
+      });
+      const remaining = waiting.length - shown.length;
+      if (remaining) shown.push(remaining + ' more');
+      const blockerSummary = shown.length ? 'Blocked by ' + shown.join(' · ') : '';
       const outer = element('div', track, 'item' + (issue.ready ? ' readyNode' : ''));
       const btn = element('button', outer, 'node');
       btn.type = 'button';
@@ -199,9 +209,9 @@ function render(snapshot, waveLimit) {
       btn.setAttribute('aria-expanded', 'false');
       btn.setAttribute(
         'aria-label',
-        [name(issue), issue.title, labels[issue.status], owner(issue), waitingText(issue)].join(
-          '. ',
-        ),
+        [name(issue), issue.title, labels[issue.status], owner(issue), issueStateText(issue), blockerSummary]
+          .filter(Boolean)
+          .join('. '),
       );
       const meta = element('span', btn, 'meta');
       icon(meta, issue.status);
@@ -210,9 +220,11 @@ function render(snapshot, waveLimit) {
       const role = icon(meta, issue.reviewRequired ? 'you' : 'agent');
       if (issue.reviewRequired) element('span', role, '', 'Review');
       element('span', btn, 'label', issue.title);
-      if (!issue.wave || issue.cancelled) element('span', btn, 'warning', waitingText(issue));
-      const internal = issue.after.filter((id) => byId.has(id));
-      const external = issue.after.filter((id) => outside.has(id));
+      if (!issue.wave || issue.cancelled) element('span', btn, 'warning', issueStateText(issue));
+      if (blockerSummary) element('span', btn, 'warning blockers', blockerSummary);
+      const prerequisites = issue.after.filter((id) => !waiting.includes(id));
+      const internal = prerequisites.filter((id) => byId.has(id));
+      const external = prerequisites.filter((id) => outside.has(id));
       if (internal.length)
         element(
           'span',
@@ -340,7 +352,7 @@ function render(snapshot, waveLimit) {
         'span',
         facts,
         '',
-        issue.wave ? 'Wave ' + issue.wave : waitingText(issue),
+        issue.wave ? 'Wave ' + issue.wave : issueStateText(issue),
       );
       if (issue.pull && issue.status === 'done')
         link(facts, 'Merged PR #' + issue.pull.number, issue.pull.path);
@@ -348,8 +360,8 @@ function render(snapshot, waveLimit) {
       icon(role, issue.reviewRequired ? 'you' : 'agent');
       element('span', role, '', owner(issue));
       if (issue.reviewRequired) element('p', info, '', 'Human approval is outstanding.');
-      if (issue.cancelled || !issue.wave || (issue.waiting.length && issue.status !== 'done'))
-        element('p', info, 'warning', waitingText(issue));
+      if (issue.cancelled || !issue.wave)
+        element('p', info, 'warning', issueStateText(issue));
       for (const pull of issue.open) {
         const row = element('div', info, 'facts');
         link(row, 'PR #' + pull.number, pull.path);
@@ -357,17 +369,13 @@ function render(snapshot, waveLimit) {
       }
       if (issue.labels.length) element('p', info, '', 'Labels · ' + issue.labels.join(', '));
       element('div', info, 'sep');
-      refs(
-        'Requires',
-        issue.after.filter((dep) => byId.has(dep)),
-        'No internal prerequisites',
-      );
-      if (issue.after.some((dep) => outside.has(dep)))
-        refs(
-          'External',
-          issue.after.filter((dep) => outside.has(dep)),
-          '',
-        );
+      const waiting = blockers(issue);
+      if (waiting.length) refs('Blocked by', waiting, '');
+      const prerequisites = issue.after.filter((id) => !waiting.includes(id));
+      const internal = prerequisites.filter((id) => byId.has(id));
+      const external = prerequisites.filter((id) => outside.has(id));
+      if (internal.length || !waiting.length) refs('Requires', internal, 'No internal prerequisites');
+      if (external.length) refs('External', external, '');
       refs('Required by', issue.next, 'No dependants');
       position();
       if (userAction) {
