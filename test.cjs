@@ -1393,8 +1393,8 @@ test('server merge authorizes the exact registered roadmap issue and linked gree
     },
   });
   const endpoint = origin + '/pull-request-merges';
-  const submit = async (body = mergeDestination, overrides = {}) => {
-    const response = await fetch(endpoint, {
+  const submit = async (body = mergeDestination, overrides = {}, path = endpoint) => {
+    const response = await fetch(path, {
       method: 'POST',
       headers: { ...headers, Origin: origin, ...overrides },
       body: JSON.stringify(body),
@@ -1447,6 +1447,15 @@ test('server merge authorizes the exact registered roadmap issue and linked gree
   verifyError = true;
   await rejects('github_unavailable');
   verifyError = false;
+  assert.equal(mutations.length, 0);
+
+  const preview = endpoint + '/preview';
+  assert.deepEqual(await submit({ ...mergeDestination, base: 'main' }, {}, preview), [
+    200, { pullRequest: mergeDestination.pullRequest, head: mergeHead, base: 'main', methods: ['squash', 'rebase'] },
+  ]);
+  assert.equal((await submit(mergeDestination, { Cookie: '' }, preview))[1].code, 'unauthorized');
+  assert.equal((await submit({ ...mergeDestination, base: 'release' }, {}, preview))[1].code, 'stale_base');
+  await rejects('stale_base', { ...mergeDestination, base: 'release' });
   assert.equal(mutations.length, 0);
 
   await rejects('invalid_request', { ...mergeDestination, mergeMethod: 'octopus' });

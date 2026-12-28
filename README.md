@@ -139,10 +139,17 @@ to enable the merge endpoint. It uses the signed-in user's GitHub App
 session and applies repository rules through GitHub's regular single-PR
 merge API. It supports direct merges into the repository's default branch.
 
+On a board with merging enabled, sign in with GitHub and open the issue
+details. Each linked pull request that passes the live readiness check has its
+own **Merge PR** action. Review the exact pull request, target branch, head
+SHA, and merge method in the confirmation dialog. After confirmation, the
+server rechecks readiness and the browser requests a fresh board snapshot.
+
 A same-origin `POST /pull-request-merges` request uses `application/json` and
 the operator's session cookie. Send the registered roadmap issue URL, the
 selected native sub-issue URL, the exact closing PR URL, and the expected
-PR head SHA from the board snapshot. Optionally include `mergeMethod`:
+PR head SHA from the board snapshot. Optionally include the expected target
+branch as `base` and choose a `mergeMethod`:
 
 ```json
 {
@@ -150,6 +157,7 @@ PR head SHA from the board snapshot. Optionally include `mergeMethod`:
   "issue": "https://github.com/OWNER/REPO/issues/12",
   "pullRequest": "https://github.com/OWNER/REPO/pull/34",
   "head": "0123456789abcdef0123456789abcdef01234567",
+  "base": "main",
   "mergeMethod": "squash"
 }
 ```

@@ -75,6 +75,24 @@
           <button type="button" class="close" id="close-settings" autofocus>Close</button>
         </div>
       </dialog>
+      <dialog id="merge-dialog" class="tracker-dialog" aria-labelledby="merge-title">
+        <h2 id="merge-title">Merge pull request</h2>
+        <form id="merge-form">
+          <p><a id="merge-pull" target="_blank" rel="noopener noreferrer"></a></p>
+          <dl>
+            <dt>Target branch</dt><dd id="merge-base"></dd>
+            <dt>Expected head SHA</dt><dd><code id="merge-head"></code></dd>
+          </dl>
+          <label for="merge-method">Merge method</label>
+          <select id="merge-method"></select>
+          <p id="merge-error" class="warning" role="alert" tabindex="-1"></p>
+          <div class="roadmap-actions">
+            <button type="button" class="close" id="cancel-merge" autofocus>Cancel</button>
+            <button type="submit" class="close" id="confirm-merge">Confirm merge</button>
+          </div>
+        </form>
+      </dialog>
+      <p id="merge-status" role="status" hidden></p>
       <p id="sync" role="status">Checking GitHub…</p>
       <div id="content"></div>
     </main>
