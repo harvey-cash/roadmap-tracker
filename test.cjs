@@ -2,10 +2,12 @@ const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const { test } = require('node:test');
 const fs = require('node:fs/promises');
+const http = require('node:http');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { createHash } = require('node:crypto');
 const { service } = require('./server.cjs');
+const { readLauncherConfig } = require('./codex-launcher.cjs');
 const { parseIssueUrl, parseRepositoryUrl } = require('./roadmaps.cjs');
 const { listRepositoryIssues, read, status } = require('./github.cjs');
 
@@ -210,6 +212,112 @@ test('Codex starts require authorized issue identity and converge on one active 
   assert.equal(children.length, 3);
   children[2].emit('close', 1);
   assert.equal((await (await status(restarted.id)).json()).status, 'failed');
+});
+
+test('Codex Tailscale authorization requires the private Serve socket, exact login and origin', async (t) => {
+  const dir = await fs.mkdtemp(join(await fs.realpath(tmpdir()), 'tracker-serve-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const socketPath = join(dir, 'serve.sock');
+  const host = 'tracker.example:7449';
+  const user = 'owner@example.com';
+  const token = 'fixture-' + 'a'.repeat(32);
+  const env = {
+    TRACKER_CODEX_TAILSCALE_SOCKET: socketPath,
+    TRACKER_CODEX_TAILSCALE_USERS: ` ${user}  coworker@example.com `,
+    TRACKER_CODEX: join(dir, 'missing-codex'),
+    TRACKER_CODEX_REPOSITORIES: JSON.stringify({ 'example/demo': { checkout: dir, base: 'main' } }),
+  };
+  const codex = readLauncherConfig(env);
+  const roadmaps = [roadmapUrl(285)];
+  assert.deepEqual(codex.tailscale, { socketPath, users: [user, 'coworker@example.com'] });
+  assert.throws(() => service({ roadmaps, host, codex: { ...codex, token } }), /either Codex Tailscale authorization/);
+  assert.throws(() => service({ roadmaps, codex }), /TRACKER_HOST/);
+  assert.throws(() => service({ roadmaps, host, codex: { ...codex, tailscale: { socketPath, users: [] } } }), /TAILSCALE_USERS/);
+  assert.throws(() => service({ roadmaps, host, codex: { ...codex, tailscale: { socketPath: 'serve.sock', users: [user] } } }), /TAILSCALE_SOCKET/);
+
+  let lookups = 0;
+  const server = service({
+    host, codex, cacheDir: dir, roadmaps,
+    read: async (roadmap) => snapshot(roadmap, [rawIssue(11)]),
+    lookupIssue: async ({ repository, number }) => {
+      lookups++;
+      return {
+        nameWithOwner: repository, visibility: 'PUBLIC',
+        issueOrPullRequest: { __typename: 'Issue', number, state: 'OPEN' },
+      };
+    },
+  });
+  await fs.chmod(dir, 0o755);
+  await assert.rejects(server.listenTailscale(), /private \(0700\)/);
+  await fs.chmod(dir, 0o700);
+  await server.listenTailscale();
+  await new Promise((resolve) => server.listen(0, 'localhost', resolve));
+  t.after(() => new Promise((resolve) => {
+    server.close(resolve);
+    server.closeAllConnections();
+  }));
+  const port = server.address().port;
+  await waitForSnapshot('http://localhost:' + port, 285, (data) => Boolean(data.roadmap));
+
+  const authenticated = {
+    Host: 'localhost', 'X-Forwarded-Host': host, 'X-Forwarded-Proto': 'https',
+    Origin: 'https://' + host, 'Content-Type': 'application/json', 'Tailscale-User-Login': user,
+  };
+  const anonymous = { ...authenticated };
+  delete anonymous['Tailscale-User-Login'];
+  const issue = 'https://github.com/example/demo/issues/11';
+  const endpoint = '/codex-runs' + query(285);
+  const byIssue = endpoint + '&issue=' + encodeURIComponent(issue);
+  function request(path, { via = { socketPath }, headers = authenticated, method = 'GET' } = {}) {
+    return new Promise((resolve, reject) => {
+      const req = http.request({ ...via, path, headers, method, agent: false }, async (response) => {
+        try {
+          const body = [];
+          for await (const chunk of response) body.push(chunk);
+          resolve([response.statusCode, body.length ? JSON.parse(Buffer.concat(body).toString()) : null]);
+        } catch (error) {
+          reject(error);
+        }
+      });
+      req.on('error', reject);
+      req.end(method === 'POST' ? JSON.stringify({ issue }) : undefined);
+    });
+  }
+  assert.deepEqual(await request(byIssue), [200, { available: true, authMode: 'tailscale', run: null }]);
+  const tcp = { hostname: 'localhost', port };
+  const tcpHeaders = { ...authenticated, Host: host, Authorization: 'Bearer ' + token };
+  assert.equal((await request('/snapshot' + query(285), { via: tcp, headers: tcpHeaders }))[0], 200);
+  for (const opts of [
+    { via: tcp, headers: tcpHeaders },
+    { headers: { ...authenticated, 'Tailscale-User-Login': '', Authorization: 'Bearer ' + token } },
+    { headers: anonymous },
+    ...['OWNER@example.com', 'outsider@example.com', `${user},${user}`, [user, user]].map((identity) => ({
+      headers: { ...authenticated, 'Tailscale-User-Login': identity },
+    })),
+  ]) {
+    assert.deepEqual(await request(byIssue, opts), [200, { available: false }]);
+    assert.equal((await request(endpoint, { ...opts, method: 'POST' }))[0], 403);
+    assert.equal((await request('/codex-runs/unknown', opts))[0], 403);
+  }
+  for (const headers of [
+    { Host: 'wrong.example' },
+    { 'X-Forwarded-Host': ['wrong.example', host] },
+    { 'X-Forwarded-Host': 'wrong.example' },
+    { 'X-Forwarded-Proto': 'http' },
+    { 'Tailscale-Funnel-Request': '?1' },
+  ]) {
+    assert.equal((await request(byIssue, { headers: { ...authenticated, ...headers } }))[0], 403);
+  }
+  for (const Origin of ['', 'http://' + host, 'https://other.example']) {
+    assert.equal((await request(endpoint, { method: 'POST', headers: { ...authenticated, Origin } }))[0], 403);
+  }
+  assert.equal((await request(byIssue, { headers: { ...authenticated, 'Sec-Fetch-Site': 'cross-site' } }))[0], 403);
+  assert.equal((await request(endpoint, { method: 'POST', headers: { ...authenticated, 'Sec-Fetch-Site': 'same-site' } }))[0], 403);
+  assert.equal((await request('/codex-runs', { method: 'POST' }))[0], 404);
+  assert.equal(lookups, 0);
+  assert.equal((await request('/codex-runs/unknown'))[0], 404);
+  assert.equal((await request(endpoint, { method: 'POST' }))[0], 503);
+  assert.equal(lookups, 1);
 });
 
 test('Codex endpoints are disabled by default and report a missing executable before Git work', async (t) => {
