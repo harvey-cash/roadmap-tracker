@@ -495,14 +495,6 @@ button {
   font-size: 12px;
   padding-top: 8px;
 }
-#tracker .codex-token:not([hidden]) {
-  display: grid;
-  gap: 4px;
-}
-#tracker .codex-token input {
-  width: 100%;
-  font: inherit;
-}
 #tracker .refs {
   display: flex;
   gap: 4px 10px;

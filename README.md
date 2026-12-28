@@ -231,79 +231,35 @@ the human.
 
 ## Start an Orchestrate run from the server
 
-The Codex launcher is disabled by default. To enable it, set
-`TRACKER_CODEX_TOKEN` to a randomly generated operator token (for example,
-`openssl rand -hex 32`) and set `TRACKER_CODEX_REPOSITORIES` to a JSON object
-with the trusted GitHub repository, local checkout, and target branch:
+The Codex launcher is disabled by default. To enable it on Linux, configure
+HTTPS [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve)
+with a private Unix socket and allowlist the exact Tailscale login names that
+may start Codex and read its run status. Board viewers without an allowlisted
+user identity, including tagged devices, can read the tracker without seeing
+its Codex controls. GitHub OAuth remains the authorization for GitHub merges.
+
+Set `TRACKER_CODEX_REPOSITORIES` to a JSON object with each trusted GitHub
+repository, local checkout, and target branch:
 
 ```json
 {"owner/repo":{"checkout":"/path/to/repo","base":"main"}}
 ```
 
-Keep the token in the service's private environment file and share it only
-with operators authorized to start work. The checkout's fetch and push
-`origin` must both identify that GitHub repository, and the target branch
-must contain `.agents/skills/orchestrate/SKILL.md`. Configure Codex and GitHub
-CLI for the service account before enabling the launcher. Use a GitHub
-identity that can publish task branches and PRs, and keep the target branch
-protected from that identity. Set `TRACKER_CODEX` if the Codex executable is
-not on the service's PATH. The launcher runs `codex exec --approve-for-me`
-so Codex uses workspace-write and reviews requests that need broader access.
-The configured account and project must allow the tools Orchestrate needs.
+The checkout's fetch and push `origin` must both identify that GitHub
+repository, and the target branch must contain
+`.agents/skills/orchestrate/SKILL.md`. Configure Codex and GitHub CLI for the
+service account before enabling the launcher. Use a GitHub identity that can
+publish task branches and PRs, and keep the target branch protected from that
+identity. Set `TRACKER_CODEX` if the Codex executable is not on the service's
+PATH. The launcher runs `codex exec --approve-for-me` so Codex uses
+workspace-write and reviews requests that need broader access. The configured
+account and project must allow the tools Orchestrate needs.
 
-On the board, open a visible, open issue from a configured repository and
-choose **Start with Codex**. Confirm the issue shown and enter the Codex
-operator token. Use **Check run** to resume viewing the status of a launch
-without starting another run. The tracker keeps the token only in the
-current page's memory, so a full page reload requires it again. GitHub
-sign-in does not authorize Codex launches.
+### Set up Tailscale Serve
 
-Send a same-origin request with the operator token in an Authorization
-header:
-
-```sh
-origin=https://tracker.example
-curl --fail-with-body "$origin/codex-runs" \
-  -H "Origin: $origin" \
-  -H "Authorization: Bearer $TRACKER_CODEX_TOKEN" \
-  -H 'Content-Type: application/json' \
-  --data '{"issue":"https://github.com/owner/repo/issues/123"}'
-```
-
-A start returns the run ID, issue URL, and status. A second request for an
-active issue returns the existing run. Use `GET /codex-runs/<id>` with the
-same Authorization header to check its status. A `completed` status means
-Codex exited successfully. Review the run and any resulting PR before merging.
-Run statuses are kept for the lifetime of the tracker process. Task worktrees
-and branches are retained under the configured checkout and
-`TRACKER_CACHE/codex-worktrees/` for inspection and cleanup after work ends.
-
-### Set the Codex model and reasoning effort
-
-An authorized Tailscale operator can open **Settings → Codex launcher** to
-set installation-wide defaults for future dashboard launches. Leave the model
-blank or select **Inherit from Codex** for reasoning effort to omit that
-override. **Reset Codex defaults** omits both overrides. Select an effort
-supported by the chosen model. Settings are saved on the tracker and leave the
-service account's Codex configuration and existing runs intact.
-
-Codex resolves omitted settings using its normal CLI rules. An explicit CLI
-override may cause Codex to skip both model and effort values from its optional
-`[models.new_thread]` settings.
-
-### Authorize Codex launches with Tailscale Serve
-
-On a Linux installation behind HTTPS [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve),
-you can use the Tailscale identity of the device's signed-in user to authorize
-Codex starts and run status. Allowlisted users still confirm the exact issue
-before a start. Board viewers without an allowlisted user identity, including
-tagged devices, can read the tracker without seeing its Codex controls.
-GitHub OAuth remains the authorization for GitHub merges.
-
-Keep the existing repository and checkout settings. To migrate a systemd
-installation from bearer tokens, first note the current HTTPS port and Serve
-target with `tailscale serve status`. Create a service drop-in with a dedicated
-runtime directory:
+For a systemd installation, first record the existing Serve endpoint and
+target, if any, with `tailscale serve status`. Create a service drop-in with
+a dedicated runtime directory:
 
 ```ini
 [Service]
@@ -311,24 +267,31 @@ RuntimeDirectory=roadmap-tracker-serve
 RuntimeDirectoryMode=0700
 ```
 
-Set the following in the tracker service environment and remove
-`TRACKER_CODEX_TOKEN`. Use the exact Serve hostname (including a non-default
-port) and a space-separated list of exact Tailscale login names. Use an
-absolute socket path in the tracker-owned runtime directory. For a user unit,
-that directory is under `/run/user/<uid>/`. For a system unit it is under `/run/`.
+Set the following in the tracker service environment. Use the exact Serve
+hostname (including a non-default port) and a space-separated list of exact
+Tailscale login names. Use an absolute socket path in the tracker-owned
+runtime directory. For a user unit, that directory is under
+`/run/user/<uid>/`. For a system unit it is under `/run/`.
 
 ```sh
-TRACKER_HOST=tracker.example.ts.net:7449
+TRACKER_HOST=tracker.example.ts.net:9447
 TRACKER_CODEX_TAILSCALE_SOCKET=/run/user/1000/roadmap-tracker-serve/https.sock
-TRACKER_CODEX_TAILSCALE_USERS='you@example.com'
+TRACKER_CODEX_TAILSCALE_USERS='operator@example.com'
 ```
+
+When upgrading an installation that used bearer authorization, keep the
+repository and checkout configuration. Remove the retired
+`TRACKER_CODEX_TOKEN` from the service environment and from any scripts,
+secret stores, or operator instructions that supplied it. Without the new
+socket and login settings, upgrading leaves the launcher disabled and the
+board available.
 
 Reload and restart the tracker unit (`systemctl --user daemon-reload` and
 `systemctl --user restart roadmap-tracker` for a user unit) and switch the
-existing HTTPS Serve endpoint to that socket:
+HTTPS Serve endpoint to that socket:
 
 ```sh
-sudo tailscale serve --bg --https=7449 unix:/run/user/1000/roadmap-tracker-serve/https.sock
+sudo tailscale serve --bg --https=9447 unix:/run/user/1000/roadmap-tracker-serve/https.sock
 ```
 
 Use a current, supported Tailscale release, at least version 1.104.4 for Unix
@@ -341,15 +304,39 @@ The root-run Tailscale daemon connects to the socket in the private runtime dire
 Use Serve for this endpoint so it stays on the tailnet. The tracker trusts
 Serve's identity and forwarded host only on this socket. Its usual localhost
 TCP listener continues serving board and health requests, and rejects Codex
-launch authorization in this mode. The tracker leaves an occupied socket path
+launch authorization. The tracker leaves an occupied socket path
 intact and reports a failed bind. Keep the runtime directory dedicated to
 this service so systemd can clean it up when the service stops or restarts.
 
-After migrating, inspect the board from an allowlisted user device and confirm
-that the launch dialog opens without a token. From a non-allowlisted device,
-verify the board loads and the launch controls stay hidden. Check the usual
-localhost health URL and GitHub sign-in independently. To return to bearer
-mode, remove the two `TRACKER_CODEX_TAILSCALE_*` settings, restore
-`TRACKER_CODEX_TOKEN`, restart the tracker, and restore the previous Serve target.
+After setup, inspect the board from an allowlisted user device and confirm
+that the launch dialog requires only issue confirmation. From a
+non-allowlisted device, verify the board loads and the launch controls stay
+hidden. Check the usual localhost health URL and GitHub sign-in independently.
+If you need to restore board-only access, restore the previous localhost Serve
+target, remove both Tailscale launcher settings, and restart the tracker.
+
+### Launch Codex and check a run
+
+On the board, open a visible, open issue from a configured repository, choose
+**Start with Codex**, and confirm the issue shown. Use **Check run** to view
+the status without starting another run. A second start for an active issue
+returns its existing run. A `completed` status means Codex exited successfully.
+Review the run and any resulting PR before merging. Run statuses are kept for
+the lifetime of the tracker process. Task worktrees and branches are retained
+under the configured checkout and `TRACKER_CACHE/codex-worktrees/` for
+inspection and cleanup after work ends.
+
+### Set the Codex model and reasoning effort
+
+An authorized Tailscale operator can open **Settings → Codex launcher** to
+set installation-wide defaults for future dashboard launches. Leave the model
+blank or select **Inherit from Codex** for reasoning effort to omit that
+override. **Reset Codex defaults** omits both overrides. Select an effort
+supported by the chosen model. Settings are saved on the tracker and leave the
+service account's Codex configuration and existing runs intact.
+
+Codex resolves omitted settings using its normal CLI rules. Setting either
+tracker default passes an explicit override to Codex, which skips both model and
+effort values from its optional `[models.new_thread]` settings.
 
 [MIT license](LICENSE)
