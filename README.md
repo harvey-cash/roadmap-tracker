@@ -138,22 +138,36 @@ board. The application has no npm runtime dependencies.
 
 ## Use the issue-to-PR skills
 
-The workflow skills live in [`.agents/skills/`](.agents/skills). To use them in
-another project, copy the four directories `orchestrate`,
-`implement-autonomously`, `create-pr`, and `review` together into that project's
-`.agents/skills/`, including their reference files.
+Install the [Roadmap Tracker skills plugin](.agents/plugin.json) with the
+Codex CLI, using the path to your Roadmap Tracker checkout:
 
-Start Codex from the target checkout or task worktree with subagents, Git,
-and GitHub CLI access. Use an authorized identity for issue labels, branch
-pushes, and PR updates. Invoke `$orchestrate` with an approved issue URL.
+```sh
+codex plugin marketplace add /path/to/roadmap-tracker
+codex plugin add roadmap-tracker-skills@roadmap-tracker
+```
+
+Start a new Codex session in the target checkout or task worktree and invoke
+the installed skill with an approved issue URL:
+
+```text
+$roadmap-tracker-skills:orchestrate Deliver the approved issue https://github.com/OWNER/REPO/issues/123 through a verified PR for human merge.
+```
+
+The same skill files live in [`.agents/skills/`](.agents/skills) for direct
+checkout discovery. To install the skills manually for another compatible
+client, copy the four directories `orchestrate`, `implement-autonomously`,
+`create-pr`, and `review` together into the client's skill directory, including
+their reference files. In a Codex checkout with those directories under
+`.agents/skills/`, invoke the project skill directly:
 
 ```text
 $orchestrate Deliver the approved issue https://github.com/OWNER/REPO/issues/123 through a verified PR for human merge.
 ```
 
-Use the actual issue URL and include the existing task worktree and branch if
-provided. When passing the prompt to `codex exec`, use single quotes to
-preserve `$orchestrate`.
+The workflow needs subagent support, Git, GitHub CLI, and an authorized GitHub
+identity for issue labels, branch pushes, and PR updates. Include the existing
+task worktree and branch if provided. When passing the prompt to `codex exec`,
+use single quotes to preserve the `$` skill mention.
 
 The [orchestrate skill](.agents/skills/orchestrate/SKILL.md) uses the target
 project's guidance and checks. It delegates implementation, independent

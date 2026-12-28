@@ -1,0 +1,20 @@
+{
+  "name": "roadmap-tracker",
+  "interface": {
+    "displayName": "Roadmap Tracker"
+  },
+  "plugins": [
+    {
+      "name": "roadmap-tracker-skills",
+      "source": {
+        "source": "local",
+        "path": "./.agents"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}
