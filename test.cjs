@@ -315,7 +315,10 @@ test('given related PRs and labels, when status is projected, then open stages a
   const open = status(rawIssue(10), [], [{ ...pull('OPEN'), headRefOid: 'a'.repeat(40), baseRefName: 'main' }]).open[0];
   assert.equal(open.head, 'a'.repeat(40));
   assert.equal(open.base, 'main');
-  assert.equal(status(rawIssue(10), ['human-review-required'], []).reviewRequired, true);
+  const approval = ['human-review-required'];
+  assert.equal(status(rawIssue(10), approval, [pull('MERGED')]).reviewRequired, true);
+  const closed = { ...rawIssue(10), state: 'CLOSED', stateReason: 'COMPLETED' };
+  assert.equal(status(closed, approval, [pull('MERGED')]).reviewRequired, false);
   assert.equal(status(rawIssue(10), [], [pull('MERGED')]).status, 'done');
   assert.equal(
     status({ ...rawIssue(10), state: 'CLOSED', stateReason: 'NOT_PLANNED' }, [], []).cancelled,
@@ -643,7 +646,7 @@ test('given restricted linked repositories, when a registered board is read, the
     repository: publicRepo,
     blockedBy: page([
       { ...rawIssue(51), repository: privateRepo },
-      { ...rawIssue(52), repository: approvedRepo },
+      { ...rawIssue(52), state: 'CLOSED', stateReason: 'COMPLETED', repository: approvedRepo },
     ]),
     labels: page([]),
     closedByPullRequestsReferences: page([{ ...pull('MERGED'), repository: privateRepo }]),
@@ -667,7 +670,7 @@ test('given restricted linked repositories, when a registered board is read, the
   assert.deepEqual(graph.issues.map(({ number }) => number), [10]);
   assert.equal(graph.issues[0].status, 'todo');
   assert.deepEqual(graph.issues[0].after, ['example/approved#52']);
-  assert.deepEqual(graph.external.map(({ number }) => number), [52]);
+  assert.deepEqual(graph.external.map(({ number, closed }) => [number, closed]), [[52, true]]);
   assert.doesNotMatch(JSON.stringify(graph), /example\/private/);
   await assert.rejects(
     read(selected(285), async () => ({
@@ -714,6 +717,35 @@ test('given a wide graph, review holds, external blockers and cycles, when sched
       ['6', false],
     ],
   );
+});
+
+test('closed approval holds disappear from direct and transitive dependencies in saved graphs', async () => {
+  const { schedule } = await import('./waves.mjs');
+  const labels = ['human-review-required'];
+  const ancestor = issue(1, [], { closed: true, status: 'done', reviewRequired: true, labels });
+  const middle = issue(2, [1], { closed: true, status: 'done' });
+  const external = issue(80, [], {
+    id: 'example/other#80', closed: true, status: 'done', reviewRequired: true,
+  });
+  const direct = issue(3, [1, external.id]);
+  const transitive = issue(4, [2, external.id]);
+  const cancelled = issue(5, [], { closed: true, cancelled: true, reviewRequired: true });
+  const waitsForCancelled = issue(6, [5]);
+
+  const plan = (prerequisite) =>
+    schedule([prerequisite, middle, direct, transitive, cancelled, waitsForCancelled], [external]);
+  const closed = plan(ancestor);
+  for (const card of [direct, transitive]) assert.equal(closed.byId.get(card.id).ready, true);
+  assert.equal(closed.byId.get(ancestor.id).reviewRequired, false);
+  assert.equal(closed.outside.get(external.id).reviewRequired, false);
+  assert.deepEqual(closed.byId.get(ancestor.id).labels, labels);
+  assert.deepEqual(closed.byId.get(waitsForCancelled.id).waiting, [cancelled.id]);
+  assert.equal(closed.byId.get(cancelled.id).reviewRequired, false);
+  assert.equal(ancestor.reviewRequired, true);
+
+  // The issue still has its merged PR after reopening.
+  const reopened = plan({ ...ancestor, closed: false });
+  for (const card of [direct, transitive]) assert.deepEqual(reopened.byId.get(card.id).waiting, [ancestor.id]);
 });
 
 test('wave completion requires explicit closure for every assigned issue', async () => {
