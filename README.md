@@ -308,8 +308,13 @@ existing HTTPS Serve endpoint to that socket:
 sudo tailscale serve --bg --https=7449 unix:/run/user/1000/roadmap-tracker-serve/https.sock
 ```
 
-Use a current Tailscale release with Unix socket Serve support. The root-run
-Tailscale daemon connects to the socket in the private runtime directory.
+Use a current, supported Tailscale release, at least version 1.104.4 for Unix
+socket Serve backends. Tailscale restricted Unix socket proxy configuration
+to root in 1.98.9 and added per-connection backend validation in 1.104.4.
+See [TS-2026-005](https://tailscale.com/security-bulletins#ts-2026-005) and
+[TS-2026-016](https://tailscale.com/security-bulletins#ts-2026-016).
+
+The root-run Tailscale daemon connects to the socket in the private runtime directory.
 Use Serve for this endpoint so it stays on the tailnet. The tracker trusts
 Serve's identity and forwarded host only on this socket. Its usual localhost
 TCP listener continues serving board and health requests, and rejects Codex
