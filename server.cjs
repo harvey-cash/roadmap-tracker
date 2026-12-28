@@ -10,6 +10,7 @@ const { openCodexLauncher, readLauncherConfig } = require('./codex-launcher.cjs'
 const { definitions, isSettingValue, maxIssuesPerWave } = require('./settings.mjs');
 const { schedule } = require('./waves.mjs');
 const { authConfig, createGitHubAuth } = require('./github-auth.cjs');
+const { createPullRequestMerger, parseMergeRequest } = require('./pull-request-merge.cjs');
 
 const cacheLimit = 12;
 const refreshLimit = 2;
@@ -84,6 +85,8 @@ function service({
   roadmaps,
   host,
   githubAuth,
+  mergePullRequests = false,
+  githubMergeFetch,
   read = github.read,
   lookupIssue = github.lookupIssue,
   listRepositoryIssues = github.listRepositoryIssues,
@@ -106,6 +109,7 @@ function service({
     repo?.visibility === 'PUBLIC' || allowed.has(repo?.nameWithOwner?.toLowerCase());
   const canShareRequestedRepository = (repo, requested) =>
     repo?.nameWithOwner?.toLowerCase() === requested.repository && canShare(repo);
+  const merge = mergePullRequests && githubAuth ? createPullRequestMerger(githubAuth, githubMergeFetch) : null;
   const launcher = openCodexLauncher(codex, { lookupIssue, cacheDir, ...codexRuntime });
   const registryFile = join(cacheDir, 'roadmaps.json');
   const registrations = loadRegistrations(registryFile);
@@ -241,6 +245,27 @@ function service({
       parseIssueUrl(data.issue.trim());
     if (!issue) return [400, { error: 'Send a GitHub issue URL.' }];
     return launcher.start(issue, canShareRequestedRepository);
+  }
+
+  async function mergeResponse(req) {
+    if (!merge) return [404, { code: 'disabled', error: 'Pull request merging is disabled.' }];
+    if (req.method !== 'POST') return [405, { code: 'method_not_allowed', error: 'Send a POST request.' }];
+    if (!sameOrigin(req)) return [403, { code: 'unauthorized', error: 'Submit merges from the tracker origin.' }];
+    if (req.headers['content-type'] !== 'application/json')
+      return [415, { code: 'invalid_request', error: 'Send the merge request as JSON.' }];
+    const [status, body] = await readJson(req);
+    if (status === 413) return [413, { code: 'invalid_request', error: 'The merge request is too long.' }];
+    const targets = parseMergeRequest(body);
+    if (!targets)
+      return [400, { code: 'invalid_request', error: 'Send a roadmap URL, issue URL, pull request URL, and expected head SHA.' }];
+    if (!registry.has(targets.roadmap.url))
+      return [404, { code: 'not_linked', error: 'This roadmap is not configured.' }];
+    const result = await merge(req, targets, configured.has(targets.roadmap.url) ? undefined : canShare);
+    if (result[0] === 200) {
+      const state = states.get(targets.roadmap.url);
+      if (state) state.next = 0;
+    }
+    return result;
   }
 
   const roadmapSettings = (url) => ({
@@ -415,6 +440,11 @@ function service({
         res.writeHead(404);
         return res.end();
       }
+      if (url.pathname === '/pull-request-merges') {
+        const [status, body] = await mergeResponse(req);
+        res.writeHead(status, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify(body));
+      }
       if (url.pathname === '/codex-runs' || url.pathname.startsWith('/codex-runs/')) {
         const [status, body] = await codexResponse(req, url.pathname);
         res.writeHead(status, { 'Content-Type': 'application/json' });
@@ -516,6 +546,7 @@ if (require.main === module) {
     codex: readLauncherConfig(),
     host: process.env.TRACKER_HOST,
     githubAuth: config ? createGitHubAuth(config) : undefined,
+    mergePullRequests: process.env.TRACKER_GITHUB_MERGE_ENABLED === '1',
   }).listen(port, 'localhost');
 }
 module.exports = { service };

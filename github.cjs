@@ -8,7 +8,7 @@ const batchSize = 16;
 const repositoryFields = 'nameWithOwner visibility';
 const fields = 'id number title state stateReason repository{' + repositoryFields + '}';
 const pullFields =
-  'number state isDraft repository{' + repositoryFields + '} baseRepository{' + repositoryFields +
+  'number state isDraft headRefOid baseRefName repository{' + repositoryFields + '} baseRepository{' + repositoryFields +
   '} mergeCommit{oid} commits(last:1){nodes{commit{statusCheckRollup{state}}}}';
 const releaseReaders = new WeakMap();
 const selection = {
@@ -72,6 +72,8 @@ function pullView(pull) {
   return {
     number: pull.number,
     path: '/' + pull.repository.nameWithOwner + '/pull/' + pull.number,
+    head: pull.headRefOid,
+    base: pull.baseRefName,
     stage: pull.isDraft ? 'Draft' : 'In review',
     ci: pull.commits?.nodes[0]?.commit.statusCheckRollup?.state ?? 'No checks',
   };

@@ -165,6 +165,12 @@ function createGitHubAuth(config, { fetch: request = fetch, now = Date.now } = {
     return allowed ? { userId: session.id, login: session.login, token: session.token } : null;
   }
 
+  function isCurrentMergeSession(req, authorization) {
+    const session = sessions.get(cookieValue(req, sessionCookie));
+    return Boolean(session && session.id === authorization.userId &&
+      session.token === authorization.token && session.expiresAt > now());
+  }
+
   async function handle(req, res, url, roadmap) {
     const path = url.pathname;
     if (!Object.values(paths).includes(path)) return false;
@@ -267,7 +273,7 @@ function createGitHubAuth(config, { fetch: request = fetch, now = Date.now } = {
     res.end();
   }
 
-  return { authorizeMerge, handle };
+  return { authorizeMerge, isCurrentMergeSession, handle };
 }
 
 module.exports = { authConfig, createGitHubAuth };
