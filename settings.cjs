@@ -2,7 +2,7 @@ const { readFileSync } = require('node:fs');
 const fs = require('node:fs/promises');
 const { dirname } = require('node:path');
 const { parseIssueUrl } = require('./roadmaps.cjs');
-const { definitions, isSettingValue } = require('./settings.mjs');
+const { definitions, isCodexDefaults, isSettingValue } = require('./settings.mjs');
 
 function entries(object) {
   if (!object || typeof object !== 'object' || Array.isArray(object))
@@ -28,6 +28,8 @@ function loadSettings(path) {
     throw Error('Could not load tracker settings', { cause: error });
   }
   checkValues(data?.defaults);
+  if (Object.hasOwn(data, 'codexDefaults') && !isCodexDefaults(data.codexDefaults))
+    throw Error('Invalid Codex defaults');
   for (const [url, values] of entries(data.overrides)) {
     if (parseIssueUrl(url)?.url !== url) throw Error('Invalid tracker settings issue URL');
     checkValues(values, true);
@@ -46,10 +48,22 @@ function openSettings(path) {
     return { trackerDefault, override, effective: override ?? trackerDefault };
   }
 
-  function save(name, value, url) {
+  function update(patch) {
     // Serialize patches so concurrent edits start from the latest committed file.
     const write = pending.then(async () => {
       const next = structuredClone(data);
+      patch(next);
+      await fs.mkdir(dirname(path), { recursive: true, mode: 0o700 });
+      await fs.writeFile(path + '.tmp', JSON.stringify(next) + '\n', { mode: 0o600 });
+      await fs.rename(path + '.tmp', path);
+      data = next;
+    });
+    pending = write.catch(() => {});
+    return write;
+  }
+
+  function save(name, value, url) {
+    return update((next) => {
       if (!url) {
         next.defaults[name] = value;
       } else if (value === null) {
@@ -60,16 +74,20 @@ function openSettings(path) {
       } else {
         (next.overrides[url] ??= {})[name] = value;
       }
-      await fs.mkdir(dirname(path), { recursive: true, mode: 0o700 });
-      await fs.writeFile(path + '.tmp', JSON.stringify(next) + '\n', { mode: 0o600 });
-      await fs.rename(path + '.tmp', path);
-      data = next;
     });
-    pending = write.catch(() => {});
-    return write;
   }
 
-  return { get, save };
+  function getCodexDefaults() {
+    return { model: null, reasoningEffort: null, ...data.codexDefaults };
+  }
+
+  function saveCodexDefaults(defaults) {
+    return update((next) => {
+      next.codexDefaults = defaults;
+    });
+  }
+
+  return { get, save, getCodexDefaults, saveCodexDefaults };
 }
 
 module.exports = { openSettings };
