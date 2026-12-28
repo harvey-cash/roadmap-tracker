@@ -1,5 +1,6 @@
 /* global document, scrollY */
 const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
 const { test } = require('node:test');
 const fs = require('node:fs/promises');
 const { tmpdir } = require('node:os');
@@ -954,4 +955,179 @@ test('release dividers split wave history without duplicating cards or moving de
   await expect(dividers).toHaveCount(0);
   assert.equal(await wave.locator('.track').count(), 1);
   assert.deepEqual(await ids(group(0)), ['1', '2', '3', '4', '5']);
+});
+
+test('issue details authorize a Codex start and recover the exact run without relaunching', { timeout: 40000 }, async (t) => {
+  const dir = await fs.mkdtemp(join(tmpdir(), 'roadmap-browser-codex-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const token = 'test-operator-' + 'a'.repeat(32);
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  t.after(() => release.resolve());
+  const runs = [];
+  const server = service({
+    roadmaps: ['https://github.com/example/demo/issues/285'],
+    cacheDir: dir,
+    read: async ({ number, path }) => ({
+      number, path, title: 'Fixture roadmap',
+      issues: [
+        makeIssue(1),
+        makeIssue(2),
+        makeIssue(3, [], { id: 'example/other#3', path: '/example/other/issues/3' }),
+        makeIssue(4, [], { closed: true, status: 'done' }),
+      ],
+      external: [],
+    }),
+    codex: {
+      token, executable: process.execPath,
+      repositories: { 'example/demo': { checkout: dir, base: 'main' } },
+    },
+    lookupIssue: async ({ repository, number }) => {
+      if (number === 1) {
+        entered.resolve();
+        await release.promise;
+      }
+      return {
+        nameWithOwner: repository, visibility: 'PUBLIC',
+        issueOrPullRequest: { __typename: 'Issue', number, state: 'OPEN' },
+      };
+    },
+    codexRuntime: {
+      git: async (cwd, [verb, arg]) => {
+        if (verb === 'rev-parse') return arg === '--show-toplevel' ? cwd : 'a'.repeat(40);
+        if (verb === 'remote') return 'https://github.com/example/demo.git';
+        if (verb === 'ls-tree') return '100644 blob fixture';
+        return '';
+      },
+      startProcess: (_command, args) => {
+        const child = new EventEmitter();
+        const prompt = args.at(-1);
+        const number = Number(/issues\/(\d+)/.exec(prompt)?.[1]);
+        runs.push({ number, child });
+        queueMicrotask(() => {
+          if (number === 2 && runs.length === 2) child.emit('error', Error('Test startup failure'));
+          else child.emit('spawn');
+        });
+        return child;
+      },
+    },
+  });
+  await new Promise((resolve) => server.listen(0, 'localhost', resolve));
+  t.after(() => closeTestServer(server));
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 375, height: 812 } });
+  page.setDefaultTimeout(10000);
+  const requests = [];
+  page.on('request', (req) => {
+    if (req.method() === 'POST' && new URL(req.url()).pathname === '/codex-runs')
+      requests.push({ url: req.url(), body: req.postDataJSON() });
+  });
+  await page.goto('http://localhost:' + server.address().port);
+  const detail = page.getByRole('region', { name: 'Issue details' });
+  const start = detail.getByRole('button', { name: 'Start with Codex' });
+  const confirm = detail.getByRole('button', { name: 'Confirm start' });
+  const check = detail.getByRole('button', { name: 'Check run' });
+  const credential = detail.getByLabel('Codex operator token');
+  const feedback = detail.getByRole('status');
+  const openCard = (id) => page.locator('[data-issue="' + id + '"]').press('Enter');
+
+  const unavailable = page.waitForResponse((response) =>
+    new URL(response.url()).searchParams.get('issue') === 'https://github.com/example/other/issues/3');
+  await openCard('example/other#3');
+  assert.deepEqual(await (await unavailable).json(), { available: false });
+  await expect(start).toBeHidden();
+  await openCard(4);
+  await expect(start).toBeHidden();
+
+  await openCard(1);
+  await start.click();
+  await expect(detail.getByText('Start Codex for example/demo#1?')).toBeVisible();
+  await credential.fill('z'.repeat(32));
+  await check.click();
+  await expect(feedback).toHaveText('Codex operator token was not accepted.');
+  assert.equal(runs.length, 0);
+  await credential.fill(token);
+  await confirm.evaluate((button) => {
+    button.form.requestSubmit();
+    button.form.requestSubmit();
+  });
+  await expect(feedback).toHaveText('Codex is starting…');
+  await entered.promise;
+  await openCard(2);
+  await expect(start).toBeEnabled();
+  await openCard(1);
+  await expect(feedback).toHaveText('Codex is starting…');
+  await expect(start).toBeDisabled();
+  await openCard(2);
+  release.resolve();
+  await expect.poll(() => runs.length).toBe(1);
+  await expect(detail.getByRole('link', { name: /Fixture issue 2/ })).toBeVisible();
+  await expect(feedback).toBeHidden();
+
+  await openCard(1);
+  await expect(feedback).toContainText('Codex is already running');
+  const running = await feedback.textContent();
+  assert.match(running, /· Run [a-f0-9-]{36}$/);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].body.issue, 'https://github.com/example/demo/issues/1');
+
+  await page.reload();
+  await start.click();
+  await expect(credential).toHaveValue('');
+  await credential.fill(token);
+  await check.click();
+  await expect(feedback).toHaveText(running);
+  assert.equal(requests.length, 1);
+  assert.equal(runs.length, 1);
+
+  // Emulate the server rejecting the remembered credential after it was rotated.
+  await page.route((url) => url.pathname === '/codex-runs' &&
+    url.searchParams.get('issue') === 'https://github.com/example/demo/issues/2', async (route) => {
+    assert.equal(route.request().headers().authorization, 'Bearer ' + token);
+    const response = await route.fetch({ headers: { Authorization: 'Bearer ' + 'z'.repeat(32) } });
+    assert.equal(response.status(), 403);
+    await route.fulfill({ response });
+  }, { times: 1 });
+  await openCard(2);
+  await expect(feedback).toHaveText('Codex operator token was not accepted.');
+  await start.click();
+  await expect(detail.getByText('Start Codex for example/demo#2?')).toBeVisible();
+  await expect(credential).toBeVisible();
+  await credential.fill(token);
+  await confirm.click();
+  await expect(feedback).toHaveText(/Could not start Codex.*· Run /);
+  await expect(credential).toBeHidden();
+
+  // A busy launch writes no run record. Switching cards must not replace this
+  // attempt's error with the older failed run returned by the status endpoint.
+  const busyEntered = Promise.withResolvers();
+  const releaseBusy = Promise.withResolvers();
+  t.after(() => releaseBusy.resolve());
+  await page.route((url) => url.pathname === '/codex-runs' && !url.searchParams.has('issue'), async (route) => {
+    busyEntered.resolve();
+    await releaseBusy.promise;
+    await route.fulfill({ status: 503, json: { error: 'The Codex launcher is busy.' } });
+  }, { times: 1 });
+  await confirm.click();
+  await busyEntered.promise;
+  await openCard(1);
+  await expect(feedback).toHaveText(running);
+  await openCard(2);
+  await expect(feedback).toHaveText('Codex is starting…');
+  await expect(start).toBeDisabled();
+  releaseBusy.resolve();
+  await expect(feedback).toHaveText('The Codex launcher is busy.');
+  await expect(start).toBeEnabled();
+  assert.deepEqual(runs.map(({ number }) => number), [1, 2]);
+
+  await start.click();
+  await confirm.click();
+  await expect(feedback).toHaveText(/Codex started · Run /);
+  assert.deepEqual(runs.map(({ number }) => number), [1, 2, 2]);
+  assert.deepEqual(requests.map(({ body }) => body.issue), [1, 2, 2, 2].map((id) =>
+    'https://github.com/example/demo/issues/' + id));
+  assert.ok(requests.every(({ url, body }) => !url.includes(token) && !JSON.stringify(body).includes(token)));
+  assert.doesNotMatch(JSON.stringify(await page.context().storageState()), /test-operator-/);
+  assert.doesNotMatch(await page.evaluate(() => JSON.stringify(sessionStorage)), /test-operator-/);
 });

@@ -20,6 +20,7 @@ const files = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/tracker.css', ['tracker.css', 'text/css']],
   ['/tracker.mjs', ['tracker.mjs', 'text/javascript']],
+  ['/codex-card.mjs', ['codex-card.mjs', 'text/javascript']],
   ['/waves.mjs', ['waves.mjs', 'text/javascript']],
   ['/settings.mjs', ['settings.mjs', 'text/javascript']],
 ]);
@@ -225,11 +226,31 @@ function service({
     return [404, { error: 'Repository unavailable. Check the URL and ask your operator to verify repository access for the tracker and its GitHub account.' }];
   }
 
-  async function codexResponse(req, pathname) {
+  function codexBoardIssue(params, issue) {
+    const roads = params.getAll('roadmap');
+    const roadmap = roads.length === 1 && parseIssueUrl(roads[0]);
+    if (!launcher.supports(issue.repository) || !registry.has(roadmap?.url)) return false;
+    const snapshot = states.get(roadmap.url)?.snapshot;
+    if (!snapshot) return false;
+    return JSON.parse(snapshot.body).issues.some((card) =>
+      typeof card.path === 'string' && card.path.toLowerCase() === issue.path &&
+      !card.closed && !card.cancelled);
+  }
+
+  async function codexResponse(req, { pathname, searchParams }) {
     if (!launcher) return [404, { error: 'Codex launching is disabled.' }];
-    if (req.headers['sec-fetch-site'] === 'cross-site' ||
-        !launcher.authorize(req.headers.authorization))
+    const authorized = launcher.authorize(req.headers.authorization);
+    if (req.headers['sec-fetch-site'] === 'cross-site')
       return [403, { error: 'Codex launching requires operator authorization.' }];
+    if (req.method === 'GET' && pathname === '/codex-runs') {
+      const issues = searchParams.getAll('issue');
+      const issue = issues.length === 1 && parseIssueUrl(issues[0]);
+      const available = Boolean(issue && codexBoardIssue(searchParams, issue));
+      if (!req.headers.authorization || !available) return [200, { available }];
+      if (!authorized) return [403, { available, error: 'Codex operator token was not accepted.' }];
+      return [200, { available, run: launcher.forIssue(issue.url) ?? null }];
+    }
+    if (!authorized) return [403, { error: 'Codex launching requires operator authorization.' }];
     if (req.method === 'GET' && pathname.startsWith('/codex-runs/')) {
       const run = launcher.get(pathname.slice('/codex-runs/'.length));
       return run ? [200, run] : [404, { error: 'Codex run unavailable.' }];
@@ -244,6 +265,8 @@ function service({
     const issue = data && typeof data.issue === 'string' && Object.keys(data).length === 1 &&
       parseIssueUrl(data.issue.trim());
     if (!issue) return [400, { error: 'Send a GitHub issue URL.' }];
+    if (searchParams.has('roadmap') && !codexBoardIssue(searchParams, issue))
+      return [404, { error: 'Codex is unavailable for this roadmap issue.' }];
     return launcher.start(issue, canShareRequestedRepository);
   }
 
@@ -446,7 +469,7 @@ function service({
         return res.end(JSON.stringify(body));
       }
       if (url.pathname === '/codex-runs' || url.pathname.startsWith('/codex-runs/')) {
-        const [status, body] = await codexResponse(req, url.pathname);
+        const [status, body] = await codexResponse(req, url);
         res.writeHead(status, { 'Content-Type': 'application/json' });
         return res.end(JSON.stringify(body));
       }

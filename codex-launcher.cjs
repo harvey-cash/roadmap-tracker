@@ -186,11 +186,13 @@ function openCodexLauncher(options, { lookupIssue, cacheDir, git = runGit, start
   }
 
   return {
+    supports: (repository) => checkouts.has(repository),
     authorize: (header) => {
       const match = /^Bearer ([A-Za-z0-9._~-]{32,256})$/i.exec(header ?? '');
       return !!match && timingSafeEqual(secret, digest(match[1]));
     },
     get: (id) => runs.get(id),
+    forIssue: (url) => active.get(url) || [...runs.values()].findLast((run) => run.issue === url),
     start,
   };
 }
