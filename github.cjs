@@ -6,9 +6,9 @@ const limit = { children: 200, blockedBy: 100, labels: 100, closedByPullRequests
 const pageSize = 25;
 const batchSize = 16;
 const repositoryFields = 'nameWithOwner visibility';
-const fields = 'id number title state stateReason repository{' + repositoryFields + '}';
+const fields = 'id number title state stateReason closedAt repository{' + repositoryFields + '}';
 const pullFields =
-  'number state isDraft headRefOid baseRefName repository{' + repositoryFields + '} baseRepository{' + repositoryFields +
+  'number state isDraft headRefOid baseRefName mergedAt repository{' + repositoryFields + '} baseRepository{' + repositoryFields +
   '} mergeCommit{oid} commits(last:1){nodes{commit{statusCheckRollup{state}}}}';
 const releaseReaders = new WeakMap();
 const selection = {
@@ -235,6 +235,11 @@ async function read(roadmap, graphql = request, canShare) {
     return {
       ...issue,
       closed: node.state === 'CLOSED',
+      ...(node.state === 'CLOSED' && { completedAt: (() => {
+        const merged = pulls.filter((pull) => pull.state === 'MERGED');
+        if (merged.some((pull) => !pull.mergedAt || !Number.isFinite(Date.parse(pull.mergedAt)))) return null;
+        return merged.length ? merged.map((pull) => pull.mergedAt).sort().at(-1) : node.closedAt ?? null;
+      })() }),
       after: after.sort(),
       labels,
       ...status(node, labels, pulls),

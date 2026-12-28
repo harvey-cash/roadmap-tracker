@@ -195,23 +195,6 @@ function render(snapshot, waveLimit) {
         releases.set(change.release.repository + '@' + change.release.tag, change.release);
     }
   }
-  if (releases.size) {
-    const section = element('section', content, 'release-timeline');
-    element('h2', section, '', 'Release timeline');
-    element('p', section, '', 'Verified releases for linked pull requests are ordered by publication time. Waves show dependency order, not release chronology.');
-    const list = element('ol', section);
-    for (const release of [...releases.values()].sort((a, b) =>
-      Date.parse(a.publishedAt) - Date.parse(b.publishedAt) ||
-      a.repository.localeCompare(b.repository) || a.tag.localeCompare(b.tag))) {
-      const item = element('li', list);
-      const anchor = link(item, release.tag + ' · ' + release.repository,
-        '/' + release.repository + '/releases/tag/' + encodeURIComponent(release.tag));
-      anchor.dataset.releaseFocus = JSON.stringify([release.repository, release.tag]);
-      const time = element('time', item, '', ' · ' + release.publishedAt);
-      time.dateTime = release.publishedAt;
-    }
-  }
-
   const plot = element('div', content);
   plot.id = 'plot';
   const wires = svg('svg', plot, { class: 'links', 'aria-hidden': 'true' });
@@ -238,9 +221,9 @@ function render(snapshot, waveLimit) {
   const currentWaveIndex = waves.findIndex((cards) => !isWaveComplete(cards));
   function makeRow(cards, wave) {
     let divider;
-    if (cards === waves[currentWaveIndex]) divider = 'Current wave';
-    else if (currentWaveIndex >= 0 && cards === waves[currentWaveIndex + 1]) divider = 'Future waves';
-    else if (cards === waves[0]) divider = 'Past waves';
+    if (!events.length && wave === waves[currentWaveIndex]?.[0].wave) divider = 'Current wave';
+    else if (!events.length && currentWaveIndex >= 0 && wave === waves[currentWaveIndex + 1]?.[0].wave) divider = 'Future waves';
+    else if (!events.length && wave === waves[0]?.[0].wave) divider = 'Past waves';
     if (divider) element('h2', rows, 'wave-divider', divider);
 
     const row = element('div', rows, 'r');
@@ -249,7 +232,8 @@ function render(snapshot, waveLimit) {
     if (wave) {
       element('span', heading, '', 'Wave');
       element('span', heading, 'num', String(wave).padStart(2, '0'));
-      if (isWaveComplete(cards)) element('span', heading, 'wave-complete', 'Completed');
+      if (isWaveComplete(waves.find((row) => row[0].wave === wave) ?? cards))
+        element('span', heading, 'wave-complete', 'Completed');
     } else {
       element('span', heading, '', 'Held');
     }
@@ -345,7 +329,51 @@ function render(snapshot, waveLimit) {
     }
   }
 
-  waves.forEach((cards) => makeRow(cards, cards[0].wave));
+  // Closed work is placed at its latest linked merge (or closure when there is no
+  // merge). Cards without a trustworthy date remain in their scheduled waves.
+  const dated = [];
+  const undated = [];
+  for (const cards of waves) {
+    const remaining = [];
+    for (const issue of cards) {
+      const time = issue.closed && Date.parse(issue.completedAt);
+      if (Number.isFinite(time)) dated.push({ time, issue });
+      else remaining.push(issue);
+    }
+    if (remaining.length) undated.push(remaining);
+  }
+  const events = [
+    ...dated,
+    ...[...releases.values()].map((release) => ({ time: Date.parse(release.publishedAt), release })),
+  ].sort((a, b) => a.time - b.time || Number(Boolean(a.release)) - Number(Boolean(b.release)) ||
+    (a.issue?.wave ?? 0) - (b.issue?.wave ?? 0) ||
+    (a.release?.repository ?? '').localeCompare(b.release?.repository ?? '') ||
+    (a.release?.tag ?? '').localeCompare(b.release?.tag ?? ''));
+  if (events.length) {
+    element('p', rows, 'timeline-note', 'Completed work is ordered by its latest linked merge or closure. Waves can span releases.');
+    for (let i = 0; i < events.length;) {
+      const event = events[i];
+      if (event.release) {
+        const { release } = event;
+        const divider = element('div', rows, 'release-divider');
+        releaseLink(divider, 'Release ' + release.tag + ' · ' + release.repository,
+          '/' + release.repository + '/releases/tag/' + encodeURIComponent(release.tag),
+          [release.repository, release.tag]);
+        const time = element('time', divider, '', release.publishedAt);
+        time.dateTime = release.publishedAt;
+        i++;
+      } else {
+        const cards = [event.issue];
+        i++;
+        while (i < events.length && events[i].issue?.wave === event.issue.wave) cards.push(events[i++].issue);
+        makeRow(cards, event.issue.wave);
+      }
+    }
+  }
+  if (undated.length) {
+    if (events.length) element('h2', rows, 'wave-divider', 'Undated or pending work');
+    for (const cards of undated) makeRow(cards, cards[0].wave);
+  }
   if (unscheduled.length) {
     element('p', rows, 'warning', 'Dependency cycles prevent scheduling the issues below.');
     for (let i = 0; i < unscheduled.length; i += waveLimit)

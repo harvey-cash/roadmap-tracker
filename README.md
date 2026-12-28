@@ -55,11 +55,11 @@ releases across temporary lookup failures and restarts while GitHub still
 shows the same visible, linked merge. Older snapshots and snapshots where
 release data would exceed the size limit omit this field.
 
-The release timeline lists verified releases referenced by the board in publication
-order. It is not a complete catalog of every repository release. Waves show
-dependency scheduling, not chronological order; each card shows the release
-attribution of its linked pull requests. Unknown attribution does not imply a
-change was released after any other work.
+The timeline places completed issues by their latest linked PR merge time, or
+by issue closure when there are no linked merged PRs. Verified releases appear as
+full-width rows in publication order. A wave can span multiple rows or releases;
+undated and pending work appears separately in dependency order. The timeline
+includes only releases verified for linked PRs, not every repository release.
 
 ## Run on a server
 

@@ -485,6 +485,27 @@ test('given multiple GitHub pages, when read, then all children and connection p
   assert.equal(graph.issues[1].status, 'doing');
 });
 
+test('completed work uses the latest merged PR time and leaves incomplete dates undated', async () => {
+  const merged = (number, mergedAt) => ({ ...pull('MERGED'), number, mergedAt });
+  const rows = [
+    { ...rawIssue(1), state: 'CLOSED', closedAt: '2026-01-09T00:00:00Z', pulls: [
+      merged(1, '2026-01-02T00:00:00Z'), merged(2, '2026-01-04T00:00:00Z'),
+    ] },
+    { ...rawIssue(2), state: 'CLOSED', closedAt: '2026-01-09T00:00:00Z', pulls: [merged(3, null)] },
+    { ...rawIssue(3), state: 'CLOSED', closedAt: '2026-01-06T00:00:00Z', pulls: [] },
+  ];
+  const board = await read(selected(285), async (query) => {
+    if (query.includes('subIssues')) return {
+      repository: { issue: { title: 'Dates', subIssues: page(rows.map(({ id }) => ({ id }))) } },
+    };
+    return { nodes: rows.map((row) => ({ ...row, blockedBy: page([]), labels: page([]),
+      closedByPullRequestsReferences: page(row.pulls) })) };
+  });
+  assert.deepEqual(board.issues.map(({ completedAt }) => completedAt), [
+    '2026-01-04T00:00:00Z', null, '2026-01-06T00:00:00Z',
+  ]);
+});
+
 test('release attribution uses commit membership across published SemVer releases and caches evidence', async () => {
   const main = { ...repo, visibility: 'PUBLIC' };
   const other = { nameWithOwner: 'example/other', visibility: 'PUBLIC' };

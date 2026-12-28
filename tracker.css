@@ -282,16 +282,20 @@ button {
   align-items: stretch;
   min-width: 0;
 }
-#tracker .release-timeline {
-  margin: 16px 0;
-  color: var(--quiet);
+#tracker .timeline-note { color: var(--quiet); font-size: 12px; margin: 14px 0 4px; }
+#tracker .release-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 12px 0;
+  color: var(--viz-series-5);
   font-size: 12px;
+  font-weight: 600;
   overflow-wrap: anywhere;
 }
-#tracker .release-timeline h2 { font-size: 14px; margin: 0; }
-#tracker .release-timeline p { margin: 4px 0; }
-#tracker .release-timeline ol { margin: 4px 0; padding-left: 22px; }
-#tracker .release-timeline a { color: var(--viz-series-5); }
+#tracker .release-divider::after { content: ''; flex: 1; border-top: 2px solid var(--viz-series-5); }
+#tracker .release-divider a { color: inherit; }
+#tracker .release-divider time { color: var(--quiet); font-weight: 400; }
 #tracker .release-facts {
   display: flex;
   flex-wrap: wrap;

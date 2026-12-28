@@ -1007,9 +1007,10 @@ test('release timeline is chronological across dependency waves', async (t) => {
   const server = service({
     roadmaps: ['https://github.com/example/demo/issues/285'], cacheDir: dir,
     read: async ({ number, path }) => ({ number, path, title: 'Fixture roadmap',
-      issues: [makeIssue(1, [], { closed: true, status: 'done' }),
-        makeIssue(2, [1], { closed: true, status: 'done' }),
-        makeIssue(3, [2], { closed: true, status: 'done' })],
+      issues: [makeIssue(1, [], { closed: true, status: 'done', completedAt: '2026-01-02T00:00:00Z' }),
+        makeIssue(2, [1], { closed: true, status: 'done', completedAt: '2025-12-31T00:00:00Z' }),
+        makeIssue(3, [2], { closed: true, status: 'done' }),
+        makeIssue(4, [], { closed: true, status: 'done', completedAt: '2026-01-04T00:00:00Z' })],
       external: [], releaseAttributions: {
         1: [{ repository: 'example/demo', number: 11, state: 'released', release: late }],
         2: [{ repository: 'example/demo', number: 12, state: 'released', release: early },
@@ -1024,11 +1025,14 @@ test('release timeline is chronological across dependency waves', async (t) => {
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 1280, height: 850 } });
   await page.goto('http://localhost:' + server.address().port);
-  const timeline = page.locator('.release-timeline');
-  await expect(timeline.locator('li')).toHaveText([
-    'v1.0.0 · example/demo · 2026-01-01T00:00:00Z',
-    'v1.1.0 · example/demo · 2026-01-03T00:00:00Z',
+  const timeline = page.locator('#plot > div').first();
+  await expect(timeline.locator('.release-divider')).toHaveText([
+    'Release v1.0.0 · example/demo2026-01-01T00:00:00Z',
+    'Release v1.1.0 · example/demo2026-01-03T00:00:00Z',
   ]);
+  assert.deepEqual(await timeline.locator('.r, .release-divider').evaluateAll((nodes) =>
+    nodes.map((node) => node.dataset.wave ? 'wave ' + node.dataset.wave : node.querySelector('a').textContent)),
+  ['wave 2', 'Release v1.0.0 · example/demo', 'wave 1', 'Release v1.1.0 · example/demo', 'wave 1', 'wave 3']);
   await expect(page.locator('[data-wave="1"] [data-issue="1"]')).toHaveAccessibleName(/Released in v1.1.0/);
   await expect(page.locator('[data-wave="2"] [data-issue="2"]')).toHaveAccessibleName(/Released in v1.0.0/);
   await expect(page.locator('[data-wave="3"] [data-issue="3"]')).toHaveAccessibleName(/Release unknown/);
@@ -1036,8 +1040,8 @@ test('release timeline is chronological across dependency waves', async (t) => {
   const detail = page.getByRole('region', { name: 'Issue details' });
   await expect(detail.getByText('Released in v1.0.0', { exact: true })).toBeVisible();
   await expect(detail.getByText('Merged · unreleased', { exact: true })).toBeVisible();
-  assert.equal(await page.locator('.release-divider').count(), 0);
-  assert.equal(await page.locator('.node').count(), 3);
+  assert.equal(await page.locator('.release-divider').count(), 2);
+  assert.equal(await page.locator('.node').count(), 4);
 });
 
 test('issue details authorize a Codex start and recover the exact run without relaunching', { timeout: 40000 }, async (t) => {
