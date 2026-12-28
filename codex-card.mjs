@@ -1,4 +1,5 @@
 const pendingStarts = new Map();
+const activeStatuses = new Set(['starting', 'running', 'unconfirmed']);
 
 async function requestRun(endpoint, method, body) {
   const headers = {};
@@ -32,6 +33,7 @@ export function addCodexAction(details, element, issue, roadmap, position) {
   const form = element('form', section, 'codex-form');
   form.hidden = true;
   element('p', form, '', 'Start Codex for ' + target + '?');
+  element('p', form, '', 'Codex will have full access to host files and network without command approval prompts.');
   const controls = element('div', form, 'facts');
   const confirm = element('button', controls, 'close', 'Confirm start');
   confirm.type = 'submit';
@@ -46,14 +48,16 @@ export function addCodexAction(details, element, issue, roadmap, position) {
   let revision = 0;
   let startedId;
 
-  function show(text = '', id) {
-    status.textContent = text + (id ? ' · Run ' + id : '');
+  function show(text = '', run) {
+    const chat = run?.chatTitle || run?.threadId;
+    const reference = chat ? ' · Desktop chat: ' + chat : '';
+    status.textContent = text + (run?.id ? ' · Run ' + run.id : '') + reference;
     status.hidden = !text;
     position();
   }
 
   function presentRun(run) {
-    const active = run?.status === 'starting' || run?.status === 'running';
+    const active = activeStatuses.has(run?.status);
     start.disabled = confirm.disabled = active;
     const moveFocus = active && form.contains(details.ownerDocument.activeElement);
     if (active) {
@@ -63,10 +67,12 @@ export function addCodexAction(details, element, issue, roadmap, position) {
     const text = {
       starting: 'Codex is starting…',
       running: run?.id === startedId ? 'Codex started' : 'Codex is already running',
-      completed: 'Codex run completed',
+      completed: 'Codex turn finished · Check the chat for the outcome',
+      interrupted: 'Codex turn interrupted',
+      unconfirmed: run?.error || 'Codex turn status is unconfirmed.',
       failed: run?.error || 'Codex run failed.',
     }[run?.status];
-    show(text, run?.id);
+    show(text, run);
     if (moveFocus) {
       status.tabIndex = -1;
       status.focus({ preventScroll: true });
@@ -93,10 +99,10 @@ export function addCodexAction(details, element, issue, roadmap, position) {
     if (code === 200) {
       section.hidden = !data.available;
       const run = data.run;
-      const active = run?.status === 'starting' || run?.status === 'running';
+      const active = activeStatuses.has(run?.status);
       if (failure && !active && (!failure.id || failure.id !== run?.id)) {
         start.disabled = confirm.disabled = false;
-        show(failure.error || 'Could not start Codex.', failure.id);
+        show(failure.error || 'Could not start Codex.', failure);
       } else {
         presentRun(run);
         if (requested && data.available && !run) show('No Codex run for this issue.');
@@ -140,7 +146,7 @@ export function addCodexAction(details, element, issue, roadmap, position) {
       start.hidden = false;
       position();
     } else {
-      show(data.error || 'Could not start Codex.', data.id);
+      show(data.error || 'Could not start Codex.', data);
     }
   });
   inspect();

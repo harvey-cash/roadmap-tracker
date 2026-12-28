@@ -1,6 +1,5 @@
 /* global document, scrollY */
 const assert = require('node:assert/strict');
-const { EventEmitter } = require('node:events');
 const { test } = require('node:test');
 const fs = require('node:fs/promises');
 const http = require('node:http');
@@ -8,6 +7,7 @@ const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { chromium, expect } = require('@playwright/test');
 const { service } = require('./server.cjs');
+const { appServerFixture } = require('./codex-app-server-fixture.cjs');
 const { read } = require('./github.cjs');
 
 function closeTestServer(server) {
@@ -1199,7 +1199,15 @@ test('issue details authorize a Codex start and recover the exact run without re
   const entered = Promise.withResolvers();
   const release = Promise.withResolvers();
   t.after(() => release.resolve());
-  const runs = [];
+  let threadAttempts = 0;
+  const app = await appServerFixture(t, dir, {
+    threadStarted(_result, _params, reject) {
+      if (++threadAttempts === 2) {
+        reject();
+        return false;
+      }
+    },
+  });
   const server = service({
     host, roadmaps: ['https://github.com/example/demo/issues/285'],
     cacheDir: dir,
@@ -1214,7 +1222,7 @@ test('issue details authorize a Codex start and recover the exact run without re
       external: [],
     }),
     codex: {
-      tailscale: { socketPath, users: [operator] }, executable: process.execPath,
+      tailscale: { socketPath, users: [operator] }, appServerSocket: app.socketPath,
       repositories: { 'example/demo': { checkout: dir, base: 'main' } },
     },
     lookupIssue: async ({ repository, number }) => {
@@ -1234,17 +1242,7 @@ test('issue details authorize a Codex start and recover the exact run without re
         if (verb === 'ls-tree') return '100644 blob fixture';
         return '';
       },
-      startProcess: (_command, args) => {
-        const child = new EventEmitter();
-        const prompt = args.at(-1);
-        const number = Number(/issues\/(\d+)/.exec(prompt)?.[1]);
-        runs.push({ number, child });
-        queueMicrotask(() => {
-          if (number === 2 && runs.length === 2) child.emit('error', Error('Test startup failure'));
-          else child.emit('spawn');
-        });
-        return child;
-      },
+
     },
   });
   await server.listenTailscale();
@@ -1281,7 +1279,7 @@ test('issue details authorize a Codex start and recover the exact run without re
   await expect(confirm).toBeFocused();
   await check.click();
   await expect(feedback).toHaveText('No Codex run for this issue.');
-  assert.equal(runs.length, 0);
+  assert.equal(app.turns.length, 0);
   await confirm.evaluate((button) => {
     button.form.requestSubmit();
     button.form.requestSubmit();
@@ -1295,21 +1293,21 @@ test('issue details authorize a Codex start and recover the exact run without re
   await expect(start).toBeDisabled();
   await openCard(2);
   release.resolve();
-  await expect.poll(() => runs.length).toBe(1);
+  await expect.poll(() => app.turns.length).toBe(1);
   await expect(detail.getByRole('link', { name: /Fixture issue 2/ })).toBeVisible();
   await expect(feedback).toBeHidden();
 
   await openCard(1);
   await expect(feedback).toContainText('Codex is already running');
   const running = await feedback.textContent();
-  assert.match(running, /· Run [a-f0-9-]{36}$/);
+  assert.match(running, /· Run [a-f0-9-]{36} · Desktop chat: Roadmap Tracker · example\/demo#1 · [a-f0-9]{8}$/);
   assert.equal(requests.length, 1);
   assert.equal(requests[0].body.issue, 'https://github.com/example/demo/issues/1');
 
   await page.reload();
   await expect(feedback).toHaveText(running);
   assert.equal(requests.length, 1);
-  assert.equal(runs.length, 1);
+  assert.equal(app.turns.length, 1);
 
   await openCard(2);
   await start.click();
@@ -1337,12 +1335,13 @@ test('issue details authorize a Codex start and recover the exact run without re
   releaseBusy.resolve();
   await expect(feedback).toHaveText('The Codex launcher is busy.');
   await expect(start).toBeEnabled();
-  assert.deepEqual(runs.map(({ number }) => number), [1, 2]);
+  assert.equal(threadAttempts, 2);
 
   await start.click();
   await confirm.click();
   await expect(feedback).toHaveText(/Codex started · Run /);
-  assert.deepEqual(runs.map(({ number }) => number), [1, 2, 2]);
+  assert.equal(threadAttempts, 3);
+  assert.equal(app.turns.length, 2);
   assert.deepEqual(requests.map(({ body }) => body.issue), [1, 2, 2, 2].map((id) =>
     'https://github.com/example/demo/issues/' + id));
   assert.ok(requests.every(({ authorization }) => authorization === undefined));
@@ -1353,12 +1352,12 @@ test('Tailscale operators confirm a Codex launch and recover the run without a t
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
   const { host, socketPath, operator, setLogin } = await codexBrowserIngress(t, dir);
   const roadmap = 'https://github.com/example/demo/issues/285';
-  const processes = [];
+  const app = await appServerFixture(t, dir);
   const server = service({
     host, roadmaps: [roadmap], cacheDir: dir,
     read: async ({ number, path }) => ({ number, path, issues: [makeIssue(1)], external: [] }),
     codex: {
-      tailscale: { socketPath, users: [operator] }, executable: process.execPath,
+      tailscale: { socketPath, users: [operator] }, appServerSocket: app.socketPath,
       repositories: { 'example/demo': { checkout: dir, base: 'main' } },
     },
     lookupIssue: async ({ repository, number }) => ({
@@ -1372,12 +1371,7 @@ test('Tailscale operators confirm a Codex launch and recover the run without a t
         if (verb === 'ls-tree') return '100644 blob fixture';
         return '';
       },
-      startProcess: () => {
-        const child = new EventEmitter();
-        processes.push(child);
-        queueMicrotask(() => child.emit('spawn'));
-        return child;
-      },
+
     },
   });
   await server.listenTailscale();
@@ -1400,20 +1394,21 @@ test('Tailscale operators confirm a Codex launch and recover the run without a t
   await action.click();
   await expect(detail.getByText('Start Codex for example/demo#1?')).toBeVisible();
   await expect(detail.getByLabel('Codex operator token')).toHaveCount(0);
+  await expect(detail.getByText(/full access to host files and network without command approval prompts/)).toBeVisible();
   assert.equal(starts.length, 0);
   await detail.getByRole('button', { name: 'Confirm start' }).click();
   await expect(feedback).toHaveText(/Codex started · Run /);
-  const runId = (await feedback.textContent()).split(' · Run ')[1];
-  assert.equal(processes.length, 1);
+  const runReference = (await feedback.textContent()).split(' · Run ')[1];
+  assert.equal(app.turns.length, 1);
   assert.equal(starts.length, 1);
   assert.equal(starts[0].headers().authorization, undefined);
   assert.equal(new URL(starts[0].url()).searchParams.get('roadmap'), roadmap);
   assert.deepEqual(starts[0].postDataJSON(), { issue: 'https://github.com/example/demo/issues/1' });
 
   await page.reload();
-  await expect(feedback).toHaveText('Codex is already running · Run ' + runId);
+  await expect(feedback).toHaveText('Codex is already running · Run ' + runReference);
   assert.equal(starts.length, 1);
-  assert.equal(processes.length, 1);
+  assert.equal(app.turns.length, 1);
 
   setLogin('outsider@example.com');
   const unavailable = page.waitForResponse((response) => new URL(response.url()).pathname === '/codex-runs');

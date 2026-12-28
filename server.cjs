@@ -251,11 +251,11 @@ function service({
       const issue = issues.length === 1 && parseIssueUrl(issues[0]);
       if (!tailscaleAuthorized || !issue || !codexBoardIssue(searchParams, issue))
         return [200, { available: false }];
-      return [200, { available: true, authMode: 'tailscale', run: launcher.forIssue(issue.url) ?? null }];
+      return [200, { available: true, authMode: 'tailscale', run: await launcher.forIssue(issue.url) ?? null }];
     }
     if (!tailscaleAuthorized) return [403, { error: 'Codex launching requires operator authorization.' }];
     if (req.method === 'GET' && pathname.startsWith('/codex-runs/')) {
-      const run = launcher.get(pathname.slice('/codex-runs/'.length));
+      const run = await launcher.get(pathname.slice('/codex-runs/'.length));
       return run ? [200, run] : [404, { error: 'Codex run unavailable.' }];
     }
     if (req.method !== 'POST' || pathname !== '/codex-runs')
@@ -602,6 +602,7 @@ function service({
     server.listenTailscale = tailscale.listen;
     server.once('close', () => tailscale.close());
   }
+  if (launcher) server.once('close', () => launcher.close());
   server.maxConnections = 64;
   return server;
 }
