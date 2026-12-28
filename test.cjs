@@ -1146,6 +1146,138 @@ test('given shared settings, when edited concurrently, then canonical roadmap ov
   assert.deepEqual((await get(restarted, 123)).maxIssuesPerWave, waveSetting(3));
 });
 
+test('Codex launch defaults persist, require trusted Serve, and apply only to new runs', async (t) => {
+  const dir = await fs.mkdtemp(join(await fs.realpath(tmpdir()), 'tracker-codex-settings-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const host = 'tracker.example';
+  const operator = 'operator@example.com';
+  const expectedOrigin = 'https://' + host;
+  const auth = {
+    Host: 'localhost', Origin: expectedOrigin, 'Content-Type': 'application/json',
+    'X-Forwarded-Host': host, 'X-Forwarded-Proto': 'https', 'Tailscale-User-Login': operator,
+  };
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const launches = [];
+  async function startWithSettings(socketPath) {
+    const server = service({
+      roadmaps: [roadmapUrl(285)], host, cacheDir: dir,
+      read: async (roadmap) => snapshot(roadmap, [issue(11), issue(12), issue(13)]),
+      codex: {
+        tailscale: { socketPath, users: [operator] }, executable: process.execPath,
+        repositories: { 'example/demo': { checkout: dir, base: 'main' } },
+      },
+      lookupIssue: async ({ repository, number }) => {
+        if (number === 11) {
+          entered.resolve();
+          await release.promise;
+        }
+        return {
+          nameWithOwner: repository, visibility: 'PUBLIC',
+          issueOrPullRequest: { __typename: 'Issue', number, state: 'OPEN' },
+        };
+      },
+      codexRuntime: {
+        git: async (checkout, [verb, arg]) => {
+          if (verb === 'rev-parse') return arg === '--show-toplevel' ? checkout : 'a'.repeat(40);
+          if (verb === 'remote') return 'https://github.com/example/demo.git';
+          if (verb === 'ls-tree') return '100644 blob fixture';
+          return '';
+        },
+        startProcess: (_exe, args) => {
+          const child = new EventEmitter();
+          launches.push(args);
+          queueMicrotask(() => child.emit('spawn'));
+          return child;
+        },
+      },
+    });
+    await server.listenTailscale();
+    await new Promise((resolve) => server.listen(0, 'localhost', resolve));
+    t.after(() => {
+      release.resolve();
+      return new Promise((resolve) => server.close(resolve));
+    });
+    return 'http://localhost:' + server.address().port;
+  }
+  const socketPath = join(dir, 'serve.sock');
+  const origin = await startWithSettings(socketPath);
+  const request = (path, { body, headers = auth, socket = socketPath } = {}) =>
+    new Promise((resolve, reject) => {
+      const req = http.request({
+        socketPath: socket, path, headers, method: body === undefined ? 'GET' : 'POST',
+      }, async (response) => {
+        try {
+          const chunks = [];
+          for await (const chunk of response) chunks.push(chunk);
+          resolve([response.statusCode, JSON.parse(Buffer.concat(chunks).toString())]);
+        } catch (error) {
+          reject(error);
+        }
+      });
+      req.on('error', reject);
+      req.end(body === undefined ? undefined : JSON.stringify(body));
+    });
+  const get = (options) => request('/codex-settings', options);
+  const save = (body, headers) => request('/codex-settings', { body, headers });
+  const launch = (number) => request('/codex-runs' + query(285), { body: { issue: roadmapUrl(number) } });
+  const inherited = { model: null, reasoningEffort: null };
+  const chosen = { model: 'example/demo-v1', reasoningEffort: 'high' };
+  const changed = { model: null, reasoningEffort: 'medium' };
+
+  assert.deepEqual(await get(), [200, inherited]);
+  const fakeServe = { ...auth, Host: host };
+  assert.equal((await fetch(origin + '/codex-settings', { headers: fakeServe })).status, 403);
+  assert.equal((await fetch(origin + '/codex-settings', {
+    method: 'POST', headers: fakeServe, body: JSON.stringify(chosen),
+  })).status, 403);
+  for (const headers of [
+    { ...auth, 'Tailscale-User-Login': 'outsider@example.com' },
+    { ...auth, 'Sec-Fetch-Site': 'same-site' },
+    { ...auth, 'Sec-Fetch-Site': 'cross-site' },
+  ]) {
+    assert.equal((await get({ headers }))[0], 403);
+    assert.equal((await save(chosen, headers))[0], 403);
+  }
+  assert.equal((await save(chosen, { ...auth, Origin: 'https://other.example' }))[0], 403);
+  assert.equal((await save(chosen, { ...auth, Origin: '' }))[0], 403);
+  for (const body of [{}, { ...chosen, model: '--profile=other' },
+    { ...chosen, model: 'demo\nreasoning_effort="high"' }, { ...chosen, reasoningEffort: 'huge' },
+    { ...chosen, extra: null }])
+    assert.equal((await save(body))[0], 400);
+
+  assert.deepEqual(await save(chosen), [200, chosen]);
+  await waitForSnapshot(origin, 285, (data) => Boolean(data.roadmap));
+  const starting = launch(11);
+  try {
+    // Bound fixture setup so an early rejection cannot hang the test.
+    await Promise.race([entered.promise, starting.then(([status]) => {
+      throw Error('Expected an in-flight launch, received ' + status);
+    })]);
+    const waveChange = fetch(origin + '/settings' + query(285), {
+      method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'maxIssuesPerWave', scope: 'tracker', value: 8 }),
+    });
+    assert.deepEqual(await save(changed), [200, changed]);
+    assert.equal((await waveChange).status, 200);
+  } finally {
+    release.resolve();
+  }
+  assert.equal((await starting)[0], 202);
+  assert.deepEqual(launches[0].slice(4, -1), ['--model', chosen.model, '-c', 'model_reasoning_effort="high"']);
+
+  const otherSocket = join(dir, 'restart.sock');
+  const restarted = await startWithSettings(otherSocket);
+  assert.deepEqual(await get({ socket: otherSocket }), [200, changed]);
+  const otherDefaults = await (await fetch(restarted + '/settings' + query(285))).json();
+  assert.equal(otherDefaults.maxIssuesPerWave.trackerDefault, 8);
+  assert.equal((await launch(12))[0], 202);
+  assert.deepEqual(launches[1].slice(4, -1), ['-c', 'model_reasoning_effort="medium"']);
+  assert.deepEqual(await save(inherited), [200, inherited]);
+  assert.equal((await launch(13))[0], 202);
+  assert.deepEqual(launches[2].slice(4, -1), []);
+});
+
 test('GitHub operator authorization is optional and read-only by default', async (t) => {
   const { authConfig } = require('./github-auth.cjs');
   assert.equal(authConfig({}), null);

@@ -8,7 +8,7 @@ const { loadRegistrations, loadRoadmaps, parseIssueUrl, parseRepositoryUrl } = r
 const { openSettings } = require('./settings.cjs');
 const { openCodexLauncher, readLauncherConfig } = require('./codex-launcher.cjs');
 const { createTailscaleIngress } = require('./tailscale-ingress.cjs');
-const { definitions, isSettingValue, maxIssuesPerWave } = require('./settings.mjs');
+const { definitions, isCodexDefaults, isSettingValue, maxIssuesPerWave } = require('./settings.mjs');
 const { schedule } = require('./waves.mjs');
 const { authConfig, createGitHubAuth } = require('./github-auth.cjs');
 const { createPullRequestMerger, parseMergeRequest } = require('./pull-request-merge.cjs');
@@ -113,11 +113,13 @@ function service({
   const canShareRequestedRepository = (repo, requested) =>
     repo?.nameWithOwner?.toLowerCase() === requested.repository && canShare(repo);
   const merge = mergePullRequests && githubAuth ? createPullRequestMerger(githubAuth, githubMergeFetch) : null;
-  const launcher = openCodexLauncher(codex, { lookupIssue, cacheDir, ...codexRuntime });
+  const settings = openSettings(join(cacheDir, 'settings.json'));
+  const launcher = openCodexLauncher(codex, {
+    lookupIssue, cacheDir, ...codexRuntime, getDefaults: settings.getCodexDefaults,
+  });
   const tailscale = codex?.tailscale && createTailscaleIngress(codex.tailscale, host, handleRequest);
   const registryFile = join(cacheDir, 'roadmaps.json');
   const registrations = loadRegistrations(registryFile);
-  const settings = openSettings(join(cacheDir, 'settings.json'));
   for (const [url, roadmap] of registrations)
     if (!registry.has(url) && (!roadmap.restricted || allowed.has(roadmap.repository)))
       registry.set(url, roadmap);
@@ -277,6 +279,28 @@ function service({
     if ((tailscale || searchParams.has('roadmap')) && !codexBoardIssue(searchParams, issue))
       return [404, { error: 'Codex is unavailable for this roadmap issue.' }];
     return launcher.start(issue, canShareRequestedRepository);
+  }
+
+  async function codexSettingsResponse(req, tailscaleAuthorized) {
+    if (!launcher) return [404, { error: 'Codex launching is disabled.' }];
+    if (!tailscaleAuthorized || ['cross-site', 'same-site'].includes(req.headers['sec-fetch-site']))
+      return [403, { error: 'Codex settings require operator authorization.' }];
+    if (req.method === 'GET') return [200, settings.getCodexDefaults()];
+    if (req.method !== 'POST') return [405, { error: 'Unsupported Codex settings request.' }];
+    if (req.headers.origin !== 'https://' + host)
+      return [403, { error: 'Change Codex settings from the tracker origin.' }];
+    if (req.headers['content-type'] !== 'application/json')
+      return [415, { error: 'Send the Codex defaults as JSON.' }];
+    const [status, defaults] = await readJson(req);
+    if (status === 413) return [413, { error: 'The settings submission is too long.' }];
+    if (!isCodexDefaults(defaults))
+      return [400, { error: 'Enter a valid model ID and reasoning effort, or inherit from Codex.' }];
+    try {
+      await settings.saveCodexDefaults(defaults);
+    } catch {
+      return [503, { error: 'Could not save Codex defaults. Check tracker storage and try again.' }];
+    }
+    return [200, settings.getCodexDefaults()];
   }
 
   async function mergeResponse(req, preview) {
@@ -468,6 +492,11 @@ function service({
     }
     try {
       const url = new URL(req.url, 'http://localhost');
+      if (url.pathname === '/codex-settings') {
+        const [status, body] = await codexSettingsResponse(req, tailscaleAuthorized);
+        res.writeHead(status, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify(body));
+      }
       if (url.pathname.startsWith('/github-auth/')) {
         const values = url.searchParams.getAll('roadmap');
         const selected = values.length ? parseIssueUrl(values[0]) : defaultRoadmap;

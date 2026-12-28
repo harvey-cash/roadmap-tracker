@@ -568,6 +568,58 @@ test('the add-roadmap dialog browses issue pages before registering a selection'
   assert.deepEqual(registered, [{ number: 42, repository: 'octo/other' }]);
 });
 
+test('Codex settings let an operator save, reload, and reset independent defaults', async (t) => {
+  const dir = await fs.mkdtemp(join(tmpdir(), 'tracker-browser-codex-settings-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const server = service({
+    roadmaps: ['https://github.com/example/demo/issues/285'], cacheDir: dir,
+    read: async ({ number, path }) => ({ number, path, issues: [makeIssue(1)], external: [] }),
+  });
+  await new Promise((resolve) => server.listen(0, 'localhost', resolve));
+  t.after(() => closeTestServer(server));
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  let defaults = { model: null, reasoningEffort: 'high' };
+  let allowed = true;
+  await page.route('**/codex-settings', async (route) => {
+    if (!allowed) return route.fulfill({ status: 403, json: { error: 'Not authorized' } });
+    if (route.request().method() === 'POST') defaults = route.request().postDataJSON();
+    return route.fulfill({ json: defaults });
+  });
+  await page.goto('http://localhost:' + server.address().port);
+  const dialog = page.getByRole('dialog', { name: 'Settings' });
+  const model = dialog.getByLabel('Default model');
+  const effort = dialog.getByLabel('Default reasoning effort');
+  const open = () => page.getByRole('button', { name: 'Settings' }).click();
+  const saved = dialog.getByText('Codex defaults saved.');
+
+  await open();
+  await expect(model).toBeEnabled();
+  await expect(model).toHaveValue('');
+  await expect(effort).toHaveValue('high');
+  await model.fill('demo-model');
+  await effort.selectOption('');
+  await dialog.getByRole('button', { name: 'Save Codex defaults' }).click();
+  await expect(saved).toBeVisible();
+  assert.deepEqual(defaults, { model: 'demo-model', reasoningEffort: null });
+
+  await page.reload();
+  await open();
+  await expect(model).toHaveValue('demo-model');
+  await expect(effort).toHaveValue('');
+  await dialog.getByRole('button', { name: 'Reset Codex defaults' }).click();
+  await expect(model).toHaveValue('');
+  await expect(saved).toBeVisible();
+  assert.deepEqual(defaults, { model: null, reasoningEffort: null });
+
+  await dialog.getByRole('button', { name: 'Close' }).click();
+  allowed = false;
+  await open();
+  await expect(dialog.getByLabel('Default maximum issues per wave')).toBeEnabled();
+  await expect(model).toBeHidden();
+});
+
 test('given settings, when the wave limit changes, then scheduled and held cards follow the effective value', async (t) => {
   const dir = await fs.mkdtemp(join(tmpdir(), 'roadmap-browser-settings-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));

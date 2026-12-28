@@ -70,6 +70,23 @@
             </div>
           </fieldset>
         </form>
+        <form id="codex-settings-form" hidden>
+          <fieldset disabled>
+            <legend>Codex launcher</legend>
+            <label for="codex-model">Default model</label>
+            <input id="codex-model" type="text" maxlength="128" placeholder="Inherit from Codex" spellcheck="false" />
+            <label for="codex-reasoning-effort">Default reasoning effort</label>
+            <select id="codex-reasoning-effort" aria-describedby="codex-effort-help">
+              <option value="">Inherit from Codex</option>
+            </select>
+            <p id="codex-effort-help">Choose an effort supported by the model.</p>
+            <div class="settings-controls">
+              <button class="close" type="submit">Save Codex defaults</button>
+              <button class="close" type="button" id="reset-codex-defaults">Reset Codex defaults</button>
+            </div>
+            <p id="codex-settings-status" role="status"></p>
+          </fieldset>
+        </form>
         <p id="settings-status" role="status"></p>
         <div class="roadmap-actions">
           <button type="button" class="close" id="close-settings" autofocus>Close</button>

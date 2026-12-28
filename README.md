@@ -278,6 +278,19 @@ Run statuses are kept for the lifetime of the tracker process. Task worktrees
 and branches are retained under the configured checkout and
 `TRACKER_CACHE/codex-worktrees/` for inspection and cleanup after work ends.
 
+### Set the Codex model and reasoning effort
+
+An authorized Tailscale operator can open **Settings → Codex launcher** to
+set installation-wide defaults for future dashboard launches. Leave the model
+blank or select **Inherit from Codex** for reasoning effort to omit that
+override. **Reset Codex defaults** omits both overrides. Select an effort
+supported by the chosen model. Settings are saved on the tracker and leave the
+service account's Codex configuration and existing runs intact.
+
+Codex resolves omitted settings using its normal CLI rules. An explicit CLI
+override may cause Codex to skip both model and effort values from its optional
+`[models.new_thread]` settings.
+
 ### Authorize Codex launches with Tailscale Serve
 
 On a Linux installation behind HTTPS [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve),

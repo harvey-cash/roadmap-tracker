@@ -723,3 +723,15 @@ button {
   padding: 4px 8px;
   font: inherit;
 }
+
+#codex-settings-form fieldset > :is(input, select) {
+  display: block;
+  max-width: 100%;
+  margin: 4px 0 8px;
+  padding: 4px 8px;
+  font: inherit;
+}
+
+#codex-settings-status:empty {
+  display: none;
+}

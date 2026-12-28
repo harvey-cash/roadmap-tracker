@@ -1,6 +1,6 @@
 /* global document, location, history, scrollY, scrollTo, innerHeight, window, ResizeObserver, getComputedStyle */
 import { isWaveComplete, schedule } from './waves.mjs';
-import { maxIssuesPerWave } from './settings.mjs';
+import { codexReasoningEfforts, maxIssuesPerWave } from './settings.mjs';
 import { addCodexAction } from './codex-card.mjs';
 import { createMergeActions } from './merge-card.mjs';
 
@@ -949,9 +949,18 @@ const defaultLimit = document.getElementById('tracker-wave-limit');
 const overrideLimit = document.getElementById('roadmap-wave-limit');
 const clearOverride = document.getElementById('clear-override');
 const closeSettings = document.getElementById('close-settings');
-const fields = settingsDialog.querySelectorAll('fieldset');
+const codexSettingsForm = document.getElementById('codex-settings-form');
+const codexSettingsFields = codexSettingsForm.querySelector('fieldset');
+const codexSettingsStatus = document.getElementById('codex-settings-status');
+const codexModel = document.getElementById('codex-model');
+const codexEffort = document.getElementById('codex-reasoning-effort');
+const waveFields = settingsDialog.querySelectorAll('fieldset:not(#codex-settings-form fieldset)');
 let loadedSettings;
+let loadedCodexSettings;
 let settingsBusy = false;
+
+for (const effort of codexReasoningEfforts)
+  codexEffort.add(new Option(effort, effort));
 
 for (const field of [defaultLimit, overrideLimit]) {
   field.min = maxIssuesPerWave.min;
@@ -962,7 +971,8 @@ document.getElementById('wave-range').textContent =
 
 function setSettingsBusy(busy) {
   settingsBusy = busy;
-  for (const field of fields) field.disabled = busy || !loadedSettings;
+  for (const field of waveFields) field.disabled = busy || !loadedSettings;
+  codexSettingsFields.disabled = busy || !loadedCodexSettings;
   closeSettings.disabled = busy;
 }
 
@@ -976,6 +986,51 @@ async function requestSettings(change) {
   const data = await response.json();
   if (!response.ok) throw Error(data.error || 'Settings are unavailable. Try again in a moment.');
   return data;
+}
+
+async function requestCodexSettings(defaults) {
+  const response = await fetch('/codex-settings', {
+    method: defaults ? 'POST' : 'GET',
+    headers: defaults ? { 'Content-Type': 'application/json' } : {},
+    body: defaults ? JSON.stringify(defaults) : undefined,
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!defaults && [403, 404].includes(response.status)) return null;
+  const data = await response.json();
+  if (!response.ok) throw Error(data.error || 'Codex settings are unavailable. Try again.');
+  return data;
+}
+
+function showCodexSettings(defaults) {
+  loadedCodexSettings = defaults;
+  codexModel.value = defaults?.model ?? '';
+  codexEffort.value = defaults?.reasoningEffort ?? '';
+  codexSettingsForm.hidden = !defaults;
+}
+
+async function loadCodexSettings() {
+  try {
+    showCodexSettings(await requestCodexSettings());
+  } catch (error) {
+    codexSettingsForm.hidden = false;
+    codexSettingsStatus.textContent = error.name === 'TimeoutError' ? 'Could not reach the tracker.' : error.message;
+  }
+}
+
+async function saveCodexSettings(defaults) {
+  if (settingsBusy || !loadedCodexSettings) return;
+  const focus = document.activeElement;
+  setSettingsBusy(true);
+  codexSettingsStatus.textContent = 'Saving Codex defaults…';
+  try {
+    showCodexSettings(await requestCodexSettings(defaults));
+    codexSettingsStatus.textContent = 'Codex defaults saved.';
+  } catch (error) {
+    codexSettingsStatus.textContent = error.name === 'TimeoutError' ? 'Could not reach the tracker.' : error.message;
+  } finally {
+    setSettingsBusy(false);
+    focus.focus();
+  }
 }
 
 function showSettings(data, changedScope) {
@@ -996,18 +1051,22 @@ function showSettings(data, changedScope) {
 
 document.getElementById('open-settings').addEventListener('click', async () => {
   loadedSettings = null;
+  showCodexSettings(null);
+  codexSettingsStatus.textContent = '';
   defaultLimit.value = overrideLimit.value = overrideLimit.placeholder = '';
   inheritance.textContent = '';
   settingsRoadmap.textContent = 'This roadmap';
   settingsStatus.textContent = 'Loading settings…';
   settingsDialog.showModal();
   setSettingsBusy(true);
+  const codexLoading = loadCodexSettings();
   try {
     showSettings(await requestSettings());
     settingsStatus.textContent = '';
   } catch (error) {
     settingsStatus.textContent = error.name === 'TimeoutError' ? 'Could not reach the tracker.' : error.message;
   } finally {
+    await codexLoading;
     setSettingsBusy(false);
     closeSettings.focus();
   }
@@ -1049,6 +1108,15 @@ document.getElementById('roadmap-override-form').addEventListener('submit', (eve
   saveSettings('roadmap', overrideLimit.valueAsNumber);
 });
 clearOverride.addEventListener('click', () => saveSettings('roadmap', null));
+codexSettingsForm.addEventListener('submit', (event) => {
+  event.preventDefault();
+  saveCodexSettings({
+    model: codexModel.value.trim() || null,
+    reasoningEffort: codexEffort.value || null,
+  });
+});
+document.getElementById('reset-codex-defaults').addEventListener('click', () =>
+  saveCodexSettings({ model: null, reasoningEffort: null }));
 
 showRoadmaps().catch(() => {});
 update();
