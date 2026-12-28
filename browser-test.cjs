@@ -8,6 +8,14 @@ const { chromium, expect } = require('@playwright/test');
 const { service } = require('./server.cjs');
 const { read } = require('./github.cjs');
 
+function closeTestServer(server) {
+  return new Promise((resolve) => {
+    server.close(resolve);
+    // Chromium can leave connections open until the browser shuts down.
+    server.closeAllConnections();
+  });
+}
+
 const path = '/example/demo/issues/';
 const makeIssue = (number, after = [], extra = {}) => ({
   id: String(number),
@@ -76,7 +84,7 @@ test('wave headings reflect GitHub issue closure after a refresh', async (t) => 
     }),
   });
   await new Promise((resolve) => server.listen(0, 'localhost', resolve));
-  t.after(() => new Promise((resolve) => server.close(resolve)));
+  t.after(() => closeTestServer(server));
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 375, height: 812 } });
@@ -134,7 +142,7 @@ test('wave dividers follow the first incomplete wave and preserve card and conne
     }),
   });
   await new Promise((resolve) => server.listen(0, 'localhost', resolve));
-  t.after(() => new Promise((resolve) => server.close(resolve)));
+  t.after(() => closeTestServer(server));
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 1280, height: 850 } });
@@ -205,7 +213,7 @@ test('ready and in-progress cards reflect status changes after refresh', async (
     }),
   });
   await new Promise((resolve) => server.listen(0, 'localhost', resolve));
-  t.after(() => new Promise((resolve) => server.close(resolve)));
+  t.after(() => closeTestServer(server));
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 375, height: 812 } });
@@ -303,7 +311,7 @@ test('given a live board, when membership and dependencies change, then both vie
     },
   });
   await new Promise((resolve) => server.listen(0, 'localhost', resolve));
-  t.after(() => new Promise((resolve) => server.close(resolve)));
+  t.after(() => closeTestServer(server));
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const origin = 'http://localhost:' + server.address().port;
@@ -394,7 +402,7 @@ test('given the add-roadmap form, when a URL is submitted, then errors keep the 
     }),
   });
   await new Promise((resolve) => server.listen(0, 'localhost', resolve));
-  t.after(() => new Promise((resolve) => server.close(resolve)));
+  t.after(() => closeTestServer(server));
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const origin = 'http://localhost:' + server.address().port;
@@ -470,7 +478,7 @@ test('the add-roadmap dialog browses issue pages before registering a selection'
     },
   });
   await new Promise((resolve) => server.listen(0, 'localhost', resolve));
-  t.after(() => new Promise((resolve) => server.close(resolve)));
+  t.after(() => closeTestServer(server));
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const origin = 'http://localhost:' + server.address().port;
@@ -563,7 +571,7 @@ test('given settings, when the wave limit changes, then scheduled and held cards
     }),
   });
   await new Promise((resolve) => server.listen(0, 'localhost', resolve));
-  t.after(() => new Promise((resolve) => server.close(resolve)));
+  t.after(() => closeTestServer(server));
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const origin = 'http://localhost:' + server.address().port;
@@ -679,7 +687,7 @@ test('cards summarize outstanding blockers and details link every blocker', asyn
     },
   });
   await new Promise((resolve) => server.listen(0, 'localhost', resolve));
-  t.after(() => new Promise((resolve) => server.close(resolve)));
+  t.after(() => closeTestServer(server));
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
@@ -751,7 +759,7 @@ test('PR cards show accessible stage and check indicators for the primary open P
     }),
   });
   await new Promise((resolve) => server.listen(0, 'localhost', resolve));
-  t.after(() => new Promise((resolve) => server.close(resolve)));
+  t.after(() => closeTestServer(server));
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 375, height: 812 } });
@@ -803,7 +811,7 @@ test('cards show full GitHub label names and refresh them without losing issue d
     }),
   });
   await new Promise((resolve) => server.listen(0, 'localhost', resolve));
-  t.after(() => new Promise((resolve) => server.close(resolve)));
+  t.after(() => closeTestServer(server));
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 375, height: 812 } });
