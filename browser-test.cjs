@@ -1114,16 +1114,42 @@ test('release dividers split wave history without duplicating cards or moving de
   assert.deepEqual(await ids(group(0)), ['1', '2', '3', '4', '5']);
 });
 
+async function codexBrowserIngress(t, dir) {
+  const socketPath = join(dir, 'serve.sock');
+  const operator = 'owner@example.com';
+  let login = operator;
+  const proxy = http.createServer((req, res) => {
+    const headers = { ...req.headers };
+    // Emulate Serve adding the verified login and forwarding the HTTPS origin.
+    delete headers['tailscale-user-login'];
+    if (login) headers['tailscale-user-login'] = login;
+    if (headers.origin === 'http://' + headers.host) headers.origin = 'https://' + headers.host;
+    headers['x-forwarded-host'] = headers.host;
+    headers['x-forwarded-proto'] = 'https';
+    headers.host = 'localhost';
+    const upstream = http.request({ socketPath, path: req.url, method: req.method, headers }, (response) => {
+      res.writeHead(response.statusCode, response.headers);
+      response.pipe(res);
+    });
+    upstream.on('error', () => res.writeHead(502).end());
+    req.pipe(upstream);
+  });
+  await new Promise((resolve) => proxy.listen(0, 'localhost', resolve));
+  t.after(() => closeTestServer(proxy));
+  const host = 'localhost:' + proxy.address().port;
+  return { host, socketPath, operator, setLogin: (value) => { login = value; } };
+}
+
 test('issue details authorize a Codex start and recover the exact run without relaunching', { timeout: 40000 }, async (t) => {
-  const dir = await fs.mkdtemp(join(tmpdir(), 'roadmap-browser-codex-'));
+  const dir = await fs.mkdtemp(join(await fs.realpath(tmpdir()), 'roadmap-browser-codex-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
-  const token = 'test-operator-' + 'a'.repeat(32);
+  const { host, socketPath, operator } = await codexBrowserIngress(t, dir);
   const entered = Promise.withResolvers();
   const release = Promise.withResolvers();
   t.after(() => release.resolve());
   const runs = [];
   const server = service({
-    roadmaps: ['https://github.com/example/demo/issues/285'],
+    host, roadmaps: ['https://github.com/example/demo/issues/285'],
     cacheDir: dir,
     read: async ({ number, path }) => ({
       number, path, title: 'Fixture roadmap',
@@ -1136,7 +1162,7 @@ test('issue details authorize a Codex start and recover the exact run without re
       external: [],
     }),
     codex: {
-      token, executable: process.execPath,
+      tailscale: { socketPath, users: [operator] }, executable: process.execPath,
       repositories: { 'example/demo': { checkout: dir, base: 'main' } },
     },
     lookupIssue: async ({ repository, number }) => {
@@ -1169,6 +1195,7 @@ test('issue details authorize a Codex start and recover the exact run without re
       },
     },
   });
+  await server.listenTailscale();
   await new Promise((resolve) => server.listen(0, 'localhost', resolve));
   t.after(() => closeTestServer(server));
   const browser = await chromium.launch();
@@ -1178,14 +1205,13 @@ test('issue details authorize a Codex start and recover the exact run without re
   const requests = [];
   page.on('request', (req) => {
     if (req.method() === 'POST' && new URL(req.url()).pathname === '/codex-runs')
-      requests.push({ url: req.url(), body: req.postDataJSON() });
+      requests.push({ body: req.postDataJSON(), authorization: req.headers().authorization });
   });
-  await page.goto('http://localhost:' + server.address().port);
+  await page.goto('http://' + host);
   const detail = page.getByRole('region', { name: 'Issue details' });
   const start = detail.getByRole('button', { name: 'Start with Codex' });
   const confirm = detail.getByRole('button', { name: 'Confirm start' });
   const check = detail.getByRole('button', { name: 'Check run' });
-  const credential = detail.getByLabel('Codex operator token');
   const feedback = detail.getByRole('status');
   const openCard = (id) => page.locator('[data-issue="' + id + '"]').press('Enter');
 
@@ -1200,11 +1226,10 @@ test('issue details authorize a Codex start and recover the exact run without re
   await openCard(1);
   await start.click();
   await expect(detail.getByText('Start Codex for example/demo#1?')).toBeVisible();
-  await credential.fill('z'.repeat(32));
+  await expect(confirm).toBeFocused();
   await check.click();
-  await expect(feedback).toHaveText('Codex operator token was not accepted.');
+  await expect(feedback).toHaveText('No Codex run for this issue.');
   assert.equal(runs.length, 0);
-  await credential.fill(token);
   await confirm.evaluate((button) => {
     button.form.requestSubmit();
     button.form.requestSubmit();
@@ -1230,31 +1255,15 @@ test('issue details authorize a Codex start and recover the exact run without re
   assert.equal(requests[0].body.issue, 'https://github.com/example/demo/issues/1');
 
   await page.reload();
-  await start.click();
-  await expect(credential).toHaveValue('');
-  await credential.fill(token);
-  await check.click();
   await expect(feedback).toHaveText(running);
   assert.equal(requests.length, 1);
   assert.equal(runs.length, 1);
 
-  // Emulate the server rejecting the remembered credential after it was rotated.
-  await page.route((url) => url.pathname === '/codex-runs' &&
-    url.searchParams.get('issue') === 'https://github.com/example/demo/issues/2', async (route) => {
-    assert.equal(route.request().headers().authorization, 'Bearer ' + token);
-    const response = await route.fetch({ headers: { Authorization: 'Bearer ' + 'z'.repeat(32) } });
-    assert.equal(response.status(), 403);
-    await route.fulfill({ response });
-  }, { times: 1 });
   await openCard(2);
-  await expect(feedback).toHaveText('Codex operator token was not accepted.');
   await start.click();
   await expect(detail.getByText('Start Codex for example/demo#2?')).toBeVisible();
-  await expect(credential).toBeVisible();
-  await credential.fill(token);
   await confirm.click();
   await expect(feedback).toHaveText(/Could not start Codex.*· Run /);
-  await expect(credential).toBeHidden();
 
   // A busy launch writes no run record. Switching cards must not replace this
   // attempt's error with the older failed run returned by the status endpoint.
@@ -1284,36 +1293,13 @@ test('issue details authorize a Codex start and recover the exact run without re
   assert.deepEqual(runs.map(({ number }) => number), [1, 2, 2]);
   assert.deepEqual(requests.map(({ body }) => body.issue), [1, 2, 2, 2].map((id) =>
     'https://github.com/example/demo/issues/' + id));
-  assert.ok(requests.every(({ url, body }) => !url.includes(token) && !JSON.stringify(body).includes(token)));
-  assert.doesNotMatch(JSON.stringify(await page.context().storageState()), /test-operator-/);
-  assert.doesNotMatch(await page.evaluate(() => JSON.stringify(sessionStorage)), /test-operator-/);
+  assert.ok(requests.every(({ authorization }) => authorization === undefined));
 });
 
 test('Tailscale operators confirm a Codex launch and recover the run without a token', async (t) => {
   const dir = await fs.mkdtemp(join(await fs.realpath(tmpdir()), 'tracker-browser-serve-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
-  const socketPath = join(dir, 'serve.sock');
-  const operator = 'owner@example.com';
-  let login = operator;
-  const proxy = http.createServer((req, res) => {
-    const headers = { ...req.headers };
-    // Emulate Serve adding the verified login and forwarding the HTTPS origin.
-    delete headers['tailscale-user-login'];
-    if (login) headers['tailscale-user-login'] = login;
-    if (headers.origin === 'http://' + headers.host) headers.origin = 'https://' + headers.host;
-    headers['x-forwarded-host'] = headers.host;
-    headers['x-forwarded-proto'] = 'https';
-    headers.host = 'localhost';
-    const upstream = http.request({ socketPath, path: req.url, method: req.method, headers }, (response) => {
-      res.writeHead(response.statusCode, response.headers);
-      response.pipe(res);
-    });
-    upstream.on('error', () => res.writeHead(502).end());
-    req.pipe(upstream);
-  });
-  await new Promise((resolve) => proxy.listen(0, 'localhost', resolve));
-  t.after(() => closeTestServer(proxy));
-  const host = 'localhost:' + proxy.address().port;
+  const { host, socketPath, operator, setLogin } = await codexBrowserIngress(t, dir);
   const roadmap = 'https://github.com/example/demo/issues/285';
   const processes = [];
   const server = service({
@@ -1361,7 +1347,7 @@ test('Tailscale operators confirm a Codex launch and recover the run without a t
   await card.press('Enter');
   await action.click();
   await expect(detail.getByText('Start Codex for example/demo#1?')).toBeVisible();
-  await expect(detail.getByLabel('Codex operator token')).toBeHidden();
+  await expect(detail.getByLabel('Codex operator token')).toHaveCount(0);
   assert.equal(starts.length, 0);
   await detail.getByRole('button', { name: 'Confirm start' }).click();
   await expect(feedback).toHaveText(/Codex started · Run /);
@@ -1377,7 +1363,7 @@ test('Tailscale operators confirm a Codex launch and recover the run without a t
   assert.equal(starts.length, 1);
   assert.equal(processes.length, 1);
 
-  login = 'outsider@example.com';
+  setLogin('outsider@example.com');
   const unavailable = page.waitForResponse((response) => new URL(response.url()).pathname === '/codex-runs');
   await page.reload();
   await expect(card).toBeVisible();
