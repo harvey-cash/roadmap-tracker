@@ -5,18 +5,42 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Roadmap tracker</title>
     <link rel="stylesheet" href="/tracker.css" />
+    <link rel="stylesheet" href="/shell.css" />
     <script type="module" src="/tracker.mjs"></script>
   </head>
   <body>
     <main id="tracker">
       <div class="roadmap-bar">
         <nav id="roadmaps" aria-label="Tracked roadmaps" hidden></nav>
-        <button type="button" class="close" id="add-roadmap">Add roadmap</button>
-        <button type="button" class="close" id="open-settings">Settings</button>
-        <button type="button" class="close" id="github-sign-in" hidden>Sign in with GitHub</button>
-        <button type="button" class="close" id="github-sign-out" hidden>Sign out of GitHub</button>
-        <span id="github-auth-status" role="status"></span>
+        <button id="add-roadmap" aria-label="Add roadmap" title="Add roadmap">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 10h14M10 3v14"/></svg>
+        </button>
+        <button id="open-settings" aria-label="Settings" title="Settings and GitHub access">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 6h3m4 0h9M2 14h9m4 0h3"/><circle cx="7" cy="6" r="2"/><circle cx="13" cy="14" r="2"/></svg>
+        </button>
+        <button id="manage-tabs" aria-label="Manage tabs" title="Manage tabs">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5h14M3 10h14M3 15h14"/></svg>
+        </button>
       </div>
+      <dialog id="tab-dialog" class="tracker-dialog" aria-labelledby="tab-title">
+        <div class="tab-heading">
+          <h2 id="tab-title">Manage tabs</h2>
+          <button id="close-tabs" aria-label="Close manager" autofocus>✕</button>
+        </div>
+        <div id="tab-list"></div>
+        <button id="register-tab" class="close">＋ Register roadmap</button>
+      </dialog>
+      <dialog id="rename-dialog" class="tracker-dialog" aria-labelledby="rename-title">
+        <form id="rename-form">
+          <h2 id="rename-title">Rename tab</h2>
+          <label for="tab-name">Local name (clear to reset)</label>
+          <input id="tab-name" maxlength="60" autofocus />
+          <div class="roadmap-actions">
+            <button type="button" class="close" id="cancel-rename">Cancel</button>
+            <button class="close">Save name</button>
+          </div>
+        </form>
+      </dialog>
       <dialog id="roadmap-dialog" class="tracker-dialog" aria-labelledby="roadmap-dialog-title">
         <h2 id="roadmap-dialog-title">Add roadmap</h2>
         <form id="roadmap-form">
@@ -29,6 +53,7 @@
             <button type="submit" class="close" id="save-roadmap">Add roadmap</button>
           </div>
         </form>
+        <div id="registered-list"></div>
         <div id="repository-browser" hidden>
           <form id="repository-form">
             <label for="repository-url">GitHub repository URL</label>
@@ -47,6 +72,11 @@
       </dialog>
       <dialog id="settings-dialog" class="tracker-dialog" aria-labelledby="settings-title">
         <h2 id="settings-title">Settings</h2>
+        <div id="github-access">
+          <span id="github-auth-status" role="status"></span>
+          <button type="button" class="close" id="github-sign-in" hidden>Sign in with GitHub</button>
+          <button type="button" class="close" id="github-sign-out" hidden>Sign out of GitHub</button>
+        </div>
         <p id="wave-range"></p>
         <form id="tracker-default-form">
           <fieldset disabled>
@@ -110,8 +140,20 @@
         </form>
       </dialog>
       <p id="merge-status" role="status" hidden></p>
-      <p id="sync" role="status">Checking GitHub…</p>
+      <div id="freshness">
+        <span id="sync" role="status">Loading roadmaps…</span>
+        <button id="retry" class="close" hidden>Retry</button>
+      </div>
+      <section id="empty-tabs" hidden>
+        <h1>No open roadmaps</h1>
+        <button id="reopen" class="close">Reopen a roadmap</button>
+        <button id="empty-register" class="close">Register roadmap</button>
+      </section>
       <div id="content"></div>
+      <footer id="build">
+        <span>Tracker · <span id="build-sha">Unknown build</span></span>
+        <a href="https://github.com/harvey-cash/roadmap-tracker" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
+      </footer>
     </main>
   </body>
 </html>

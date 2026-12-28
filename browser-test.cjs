@@ -226,7 +226,7 @@ test('ready and in-progress cards reflect status changes after refresh', async (
   await page.goto('http://localhost:' + server.address().port);
   const readyCards = page.getByRole('button', { name: /Ready to start/ });
   const card = (number) => page.locator(`[data-issue="${number}"]`);
-  const badge = (number) => card(number).getByText('Ready to start', { exact: true });
+  const badge = (number) => card(number).getByText('Ready', { exact: true });
   const statusIcon = (number) => card(number).locator('.meta > .mark svg');
   const animation = (number) =>
     statusIcon(number).evaluate((icon) => getComputedStyle(icon).animationName);
@@ -347,6 +347,8 @@ test('given a live board, when membership and dependencies change, then both vie
     await page.locator('#detail-link').textContent(),
     '#25 · Renamed fixture issue 25 ↗',
   );
+  await expect(page.locator('[data-issue="25"]')).toContainText('Blocked by #80');
+  await expect(page.locator('#info .sheet-status')).toHaveText('Blocked · Human review');
   assert.equal(await page.locator('[data-issue="30"]').count(), 0);
   assert.equal(await page.locator('[data-issue="31"]').count(), 1);
   assert.equal(await page.locator('[data-from="24"][data-to="25"]').count(), 0);
@@ -362,7 +364,7 @@ test('given a live board, when membership and dependencies change, then both vie
   assert.equal(
     await page
       .locator('#info')
-      .getByText(/Human approval is outstanding/)
+      .getByText(/Human approval after blockers clear/)
       .count(),
     1,
   );
@@ -372,9 +374,10 @@ test('given a live board, when membership and dependencies change, then both vie
 
   await page.setViewportSize({ width: 375, height: 812 });
   await page.locator('[data-issue="31"]').click();
-  assert.equal(await page.locator('#info').getByText('Draft · CI PENDING').count(), 1);
-  assert.equal(await page.locator('.links').isVisible(), false);
+  assert.equal(await page.locator('#info').getByText('Draft · Checks running').count(), 1);
+  assert.equal(await page.locator('.links').isVisible(), true);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
+  await page.locator('#detail-toggle').click();
   await page.locator('#info').getByText('No approval required').click();
   assert.equal(await page.locator('#info').isVisible(), true);
   await page.locator('header h1').click();
@@ -818,6 +821,7 @@ test('PR cards show accessible stage and check indicators for the primary open P
         withPulls(4, pull(75, 'In review', 'UNRECOGNIZED')),
         withPulls(5, pull(76, 'Draft', 'EXPECTED')),
         makeIssue(6, [], { status: 'done', pull: primary }),
+        withPulls(7, pull(79, 'Draft', 'PENDING'), pull(78, 'In review', 'SUCCESS')),
       ],
       external: [],
     }),
@@ -838,13 +842,21 @@ test('PR cards show accessible stage and check indicators for the primary open P
   await page.getByRole('button', { name: /^#1\b.*Draft.*Checks running/ }).waitFor();
   for (const [number, text, tone] of [
     [1, 'Draft', 'neutral'], [1, 'Checks running', 'running'],
-    [2, 'Ready', 'success'], [2, 'Checks failed', 'failure'], [3, 'No checks', 'neutral'],
+    [2, 'In review', 'neutral'], [2, 'Checks failed', 'failure'], [3, 'No checks', 'neutral'],
     [4, 'Checks unknown', 'neutral'], [5, 'Checks expected', 'running'],
   ]) assert.equal(await badge(number, text, tone).isVisible(), true, text);
   assert.equal(await card(6).locator('.pr-indicators').count(), 0);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
 
+  await expect(card(7)).toHaveAccessibleName(/Needs you.*PR #78.*In review.*Checks passed/);
+  await expect(card(7)).not.toContainText('Draft');
+  await card(7).click();
+  await expect(page.locator('#info .pr:visible')).toContainText('PR #78');
+  await expect(page.getByRole('link', { name: 'Review PR on GitHub' })).toHaveAttribute('href',
+    'https://github.com/example/demo/pull/78');
+  await page.keyboard.press('Escape');
   await primaryCard.click();
+  await page.locator('#detail-toggle').click();
   const info = page.getByRole('region', { name: 'Issue details' });
   assert.equal(await info.getByRole('link', { name: 'PR #72', exact: true }).count(), 1);
   assert.equal(await info.getByRole('link', { name: 'PR #71', exact: true }).count(), 1);
@@ -853,8 +865,8 @@ test('PR cards show accessible stage and check indicators for the primary open P
   primary = pull(72, 'In review', 'SUCCESS');
   await new Promise((resolve) => setTimeout(resolve, 1100));
   await page.clock.fastForward(60000);
-  await page.getByRole('button', { name: /^#1\b.*Ready.*Checks passed/ }).waitFor();
-  assert.equal(await badge(1, 'Ready', 'success').isVisible(), true);
+  await page.getByRole('button', { name: /^#1\b.*In review.*Checks passed/ }).waitFor();
+  assert.equal(await badge(1, 'In review', 'neutral').isVisible(), true);
   assert.equal(await badge(1, 'Checks passed', 'success').isVisible(), true);
   assert.equal((await disabled).status(), 404);
   assert.equal(await info.getByRole('button', { name: /^Merge PR/ }).count(), 0);
@@ -958,6 +970,7 @@ test('issue details confirm an exact green pull request and refresh after a merg
     return pullRequest.endsWith('/54');
   });
   await card.click();
+  await page.locator('#detail-toggle').click();
   assert.equal((await checkedReview).status(), 409);
   await expect(actions).toHaveCount(2);
   await expect(page.getByText('GitHub requires approval before merging.')).toBeVisible();
@@ -1041,6 +1054,7 @@ test('cards show full GitHub label names and refresh them without losing issue d
   await card.focus();
   await page.keyboard.press('Enter');
   const detail = page.getByRole('region', { name: 'Issue details' });
+  await page.locator('#detail-toggle').click();
   assert.equal(await detail.getByText(longLabel, { exact: false }).isVisible(), true);
 
   labels = ['enhancement', 'custom: verified'];
@@ -1142,6 +1156,7 @@ test('release dividers split wave history without duplicating cards or moving de
   await card.focus();
   await page.keyboard.press('Enter');
   const detail = page.getByRole('region', { name: 'Issue details' });
+  await page.locator('#detail-toggle').click();
   await expect(detail.getByText('Released in v1.0.0', { exact: true })).toBeVisible();
   await expect(detail.getByText('Release unknown', { exact: true })).toBeVisible();
   await expect(detail.getByText('Not merged', { exact: true })).toBeVisible();
@@ -1417,4 +1432,166 @@ test('Tailscale operators confirm a Codex launch and recover the run without a t
   assert.deepEqual(await (await unavailable).json(), { available: false });
   await expect(action).toBeHidden();
   await expect(feedback).toBeHidden();
+});
+
+test('authorized run evidence updates the card, filter and tab together and expires in memory', async (t) => {
+  const dir = await fs.mkdtemp(join(tmpdir(), 'roadmap-attention-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const server = service({
+    roadmaps: ['https://github.com/example/demo/issues/285'],
+    cacheDir: dir,
+    read: async ({ number, path }) => ({
+      number, path, title: 'Fixture roadmap', issues: [makeIssue(1), makeIssue(2)], external: [],
+    }),
+  });
+  await new Promise((resolve) => server.listen(0, 'localhost', resolve));
+  t.after(() => closeTestServer(server));
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.clock.install();
+  let status = 'failed';
+  await page.route('**/codex-runs?*', (route) => status === 'offline' ? route.abort() : route.fulfill({
+    json: { available: Boolean(status), run: status && { status, id: 'fixture-run' } },
+  }));
+  await page.goto('http://localhost:' + server.address().port);
+  const card = page.locator('[data-issue="1"]');
+  const badge = page.locator('#roadmaps .badge');
+  const needs = page.locator('#filter-needs b');
+  await card.click();
+  await expect(card).toContainText('Run failed');
+  await expect(needs).toHaveText('1');
+  await expect(badge).toHaveText('1');
+  await page.keyboard.press('Escape');
+  await page.clock.fastForward(121000);
+  await expect(needs).toHaveText('0');
+  await expect(card).toContainText('Ready');
+  status = 'running';
+  await card.click();
+  await expect(card).toContainText('Active');
+  await expect(page.locator('#filter-active b')).toHaveText('1');
+  const start = page.getByRole('button', { name: 'Start with Codex' });
+  const check = page.getByRole('button', { name: 'Check run' });
+  const ready = page.locator('#filter-ready b');
+  status = 'offline';
+  await page.clock.fastForward(3000);
+  await expect(card).toContainText('Run unconfirmed');
+  await expect(ready).toHaveText('1');
+  await expect(page.locator('#filter-active b')).toHaveText('0');
+  await expect(start).toBeDisabled();
+  await expect(check).toBeEnabled();
+  await page.keyboard.press('Escape');
+  await card.click();
+  await expect(check).toBeEnabled();
+  await expect(start).toBeDisabled();
+  await expect(page.locator('#info')).not.toContainText('fixture-run');
+  status = 'running';
+  await check.click();
+  await expect(card).toContainText('Active');
+  await expect(start).toBeDisabled();
+  status = 'completed';
+  await check.click();
+  await expect(start).toBeEnabled();
+  await expect(ready).toHaveText('2');
+  await expect(card).toContainText('Ready');
+  status = 'running';
+  await page.keyboard.press('Escape');
+  await card.click();
+  await expect(check).toBeEnabled();
+  status = null;
+  await check.click();
+  await expect(start).toBeHidden();
+  await expect(check).toBeHidden();
+  await expect(card).toContainText('Ready');
+  await expect(page.locator('#filter-active b')).toHaveText('0');
+  assert.doesNotMatch(await page.evaluate(() => JSON.stringify([localStorage, sessionStorage])), /fixture-run/);
+});
+
+test('dense boards wrap, preserve paths and navigate history behind the issue sheet', async (t) => {
+  const dir = await fs.mkdtemp(join(tmpdir(), 'roadmap-dense-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const issues = Array.from({ length: 12 }, (_, index) =>
+    makeIssue(index + 1, index ? [index] : [], { closed: true, status: 'done' }));
+  for (let n = 13; n <= 17; n++)
+    issues.push(makeIssue(n, [12], { title: n === 17 ? 'Long'.repeat(45) : 'Current task ' + n }));
+  for (let n = 18; n <= 32; n++) issues.push(makeIssue(n, [n - 5]));
+  const server = service({
+    roadmaps: Array.from({ length: 12 }, (_, index) => 'https://github.com/example/demo/issues/' + (100 + index)),
+    cacheDir: dir,
+    read: async ({ number, path }) => ({ number, path, title: 'Dense board ' + number, issues, external: [] }),
+  });
+  await new Promise((resolve) => server.listen(0, 'localhost', resolve));
+  t.after(() => closeTestServer(server));
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 390, height: 750 }, hasTouch: true });
+  page.setDefaultTimeout(7000);
+  await page.goto('http://localhost:' + server.address().port);
+  const card = (id) => page.locator('[data-issue="' + id + '"]');
+  const history = page.locator('#wave-12');
+  const sheet = page.locator('#info');
+  await expect(card(13)).toBeInViewport();
+  await expect(card(12)).toBeHidden();
+  await expect(history).toHaveAttribute('aria-expanded', 'false');
+  await history.click();
+  await expect(card(12)).toBeVisible();
+  await history.click();
+  await expect(card(12)).toBeHidden();
+  for (const [width, columns] of [[320, 1], [390, 1], [480, 2], [560, 2], [768, 3], [1280, 5]]) {
+    await page.setViewportSize({ width, height: 750 });
+    await expect.poll(() => page.locator('[data-wave="13"] .node').evaluateAll((cards) =>
+      new Set(cards.map((card) => card.getBoundingClientRect().left)).size)).toBe(columns);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+    await expect(page.locator('.links [data-from="13"][data-to="18"]')).toBeVisible();
+    await expect.poll(() => page.locator('.links [data-from="13"][data-to="18"] path').first()
+      .evaluate((edge) => {
+        const point = edge.getPointAtLength(edge.getTotalLength());
+        const tip = new DOMPoint(point.x, point.y).matrixTransform(edge.getScreenCTM());
+        const target = document.querySelector('[data-issue="18"]').getBoundingClientRect();
+        return Math.min(Math.abs(tip.x - target.left), Math.abs(tip.y - target.top));
+      })).toBeLessThan(6);
+  }
+  await page.setViewportSize({ width: 390, height: 750 });
+  await page.locator('#filter-ready').click();
+  await expect(page.locator('.dim [data-issue="18"]')).toHaveCount(1);
+  await page.locator('#filter-ready').click();
+  await expect(page.locator('.dim')).toHaveCount(0);
+  await card(13).press('Space');
+  await expect(sheet).toBeVisible();
+  await expect(page.locator('#detail-link')).toBeFocused();
+  await sheet.getByRole('button', { name: 'Show #12 on board' }).tap();
+  await expect(history).toHaveAttribute('aria-expanded', 'true');
+  await expect(card(12)).toHaveAttribute('aria-expanded', 'true');
+  await expect(card(12)).toBeInViewport();
+  await card(14).scrollIntoViewIfNeeded();
+  await card(14).tap();
+  await expect(page.locator('#detail-link')).toContainText('Current task 14');
+  const touch = await page.context().newCDPSession(page);
+  const drag = async (delta) => {
+    const handle = await page.locator('#detail-toggle').boundingBox();
+    const x = handle.x + handle.width / 2;
+    const y = handle.y + handle.height / 2;
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y: y + delta }] });
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  };
+  await drag(-80);
+  await expect(page.locator('#detail-toggle')).toHaveAttribute('aria-expanded', 'true');
+  await drag(80);
+  await expect(page.locator('#detail-toggle')).toHaveAttribute('aria-expanded', 'false');
+  // Click in viewport coordinates. Locator.click scrolls the sticky strip before clicking it.
+  const switchTo = async (index) => {
+    const { x, y } = await page.locator('#roadmaps a').nth(index).boundingBox();
+    await page.mouse.click(x + 10, y + 10);
+  };
+  const y = await page.evaluate(() => scrollY);
+  await switchTo(1);
+  await expect(page.locator('.head h1')).toHaveText('Dense board 101');
+  await expect(sheet).toBeHidden();
+  await switchTo(0);
+  await expect(page.locator('#detail-link')).toContainText('Current task 14');
+  await expect(history).toHaveAttribute('aria-expanded', 'true');
+  assert.equal(await page.evaluate(() => scrollY), y);
+  await page.keyboard.press('Escape');
+  await expect(card(14)).toBeFocused();
 });

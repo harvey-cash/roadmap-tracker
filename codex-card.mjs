@@ -9,6 +9,7 @@ async function requestRun(endpoint, method, body) {
       method, headers, body, credentials: 'omit', redirect: 'error',
       signal: AbortSignal.timeout(method === 'POST' ? 65000 : 10000),
     });
+    if (method === 'GET' && !response.ok) return { status: response.status };
     const data = await response.json();
     return { status: response.status, data };
   } catch {
@@ -16,7 +17,7 @@ async function requestRun(endpoint, method, body) {
   }
 }
 
-export function addCodexAction(details, element, issue, roadmap, position) {
+export function addCodexAction(details, element, issue, roadmap, reportRun, previousStatus) {
   const endpoint = new URL('/codex-runs', details.ownerDocument.location.href);
   endpoint.searchParams.set('roadmap', roadmap);
   const lookup = new URL(endpoint);
@@ -30,6 +31,9 @@ export function addCodexAction(details, element, issue, roadmap, position) {
   const actions = element('div', section, 'facts');
   const start = element('button', actions, 'close', 'Start with Codex');
   start.type = 'button';
+  const inspectRun = element('button', actions, 'close', 'Check run');
+  inspectRun.hidden = true;
+  inspectRun.onclick = () => inspect(true);
   const form = element('form', section, 'codex-form');
   form.hidden = true;
   element('p', form, '', 'Start Codex for ' + target + '?');
@@ -53,12 +57,14 @@ export function addCodexAction(details, element, issue, roadmap, position) {
     const reference = chat ? ' · Desktop chat: ' + chat : '';
     status.textContent = text + (run?.id ? ' · Run ' + run.id : '') + reference;
     status.hidden = !text;
-    position();
   }
 
   function presentRun(run) {
+    previousStatus = run?.status;
+    reportRun(run);
     const active = activeStatuses.has(run?.status);
     start.disabled = confirm.disabled = active;
+    inspectRun.hidden = !active;
     const moveFocus = active && form.contains(details.ownerDocument.activeElement);
     if (active) {
       form.hidden = true;
@@ -92,24 +98,31 @@ export function addCodexAction(details, element, issue, roadmap, position) {
       show('Codex is starting…');
       const result = await waiting;
       if (result.status !== 200 && result.status !== 202) failure = result.data;
+      else previousStatus = result.data.status;
       if (!section.isConnected || attempt !== revision) return;
     }
     const { status: code, data } = await requestRun(lookup, 'GET');
     if (!section.isConnected || attempt !== revision) return;
     if (code === 200) {
       section.hidden = !data.available;
-      const run = data.run;
+      const run = data.available ? data.run : null;
       const active = activeStatuses.has(run?.status);
-      if (failure && !active && (!failure.id || failure.id !== run?.id)) {
+      if (data.available && failure && !active && (!failure.id || failure.id !== run?.id)) {
         start.disabled = confirm.disabled = false;
+        reportRun(failure);
         show(failure.error || 'Could not start Codex.', failure);
       } else {
         presentRun(run);
         if (requested && data.available && !run) show('No Codex run for this issue.');
       }
+    } else if ((code >= 500 || code === 408 || code === 429) && activeStatuses.has(previousStatus)) {
+      // An unavailable lookup cannot confirm a finish. Allow only a retry,
+      // without reusing run identifiers or chat details from the last lookup.
+      section.hidden = false;
+      presentRun({ status: 'unconfirmed' });
     } else {
-      start.disabled = confirm.disabled = false;
-      if (!section.hidden) show(data.error || 'Codex is unavailable.');
+      section.hidden = true;
+      presentRun(null);
     }
   }
 
@@ -117,13 +130,11 @@ export function addCodexAction(details, element, issue, roadmap, position) {
     form.hidden = false;
     start.hidden = true;
     confirm.focus();
-    position();
   });
   cancel.addEventListener('click', () => {
     form.hidden = true;
     start.hidden = false;
     start.focus();
-    position();
   });
   check.addEventListener('click', () => inspect(true));
   form.addEventListener('submit', async (event) => {
@@ -144,8 +155,8 @@ export function addCodexAction(details, element, issue, roadmap, position) {
       presentRun(data);
       form.hidden = true;
       start.hidden = false;
-      position();
     } else {
+      if (data.id) reportRun(data);
       show(data.error || 'Could not start Codex.', data);
     }
   });

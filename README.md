@@ -18,8 +18,41 @@ TRACKER_ROADMAPS='https://github.com/OWNER/REPO/issues/123' node server.cjs
 Open [localhost:4285](http://localhost:4285). The first URL is the default. Set
 up to 12 initial boards by separating their URLs with whitespace in
 `TRACKER_ROADMAPS`. To add a board while the tracker is running, select
-**Add roadmap** and paste a GitHub issue URL. The tracker opens the board and
+**＋ Add roadmap** and paste a GitHub issue URL or browse a repository's issues.
+The tracker opens the board and
 saves the registration in `roadmaps.json` under `TRACKER_CACHE`.
+
+## Work with roadmaps
+
+The first visit opens the registered boards. Use **☰ Manage tabs** to move,
+rename, close or reopen a tab. Drag tabs to reorder them. The browser remembers
+your open boards, order, names and active tab locally. Closing the last tab
+leaves an empty workspace. A direct board link reopens its tab. These actions
+leave shared registrations and GitHub titles alone.
+
+With focus in the strip, use Left, Right, Home or End to move focus and Enter
+or Space to switch. Shift+Left and Shift+Right move a tab. F2 renames it and
+Delete closes it. If storage is unavailable, keep the window open to retain
+your changes.
+
+Completed waves start collapsed. Open a wave to inspect its history or
+follow a dependency from a card to reveal its issue. Select a card with a
+click, Enter or Space. The sheet leaves the board scrollable. Expand it to
+inspect releases, checks and linked PRs. Press Escape to return to the card.
+
+Select **Needs you**, **Ready** or **Active** to dim unrelated work. Select
+the same count again to clear the filter. Each issue counts once. Approval
+requests become actionable when their prerequisites clear. A non-draft PR
+with passing checks needs review even if another linked PR is pending.
+Merge permission and eligibility are checked separately. An ellipsis on a
+tab means the count is unavailable and a question mark marks saved data.
+
+Opening a card can supply a recent authorized Codex status. The browser
+uses that status in memory for up to two minutes after the last lookup.
+A failed run needs attention. A completed turn alone cannot confirm that
+the agent finished without a PR or that a particular CI failure belongs
+to the run. Those outcomes and explicit requests for input need the
+additional evidence tracked in [#60](https://github.com/harvey-cash/roadmap-tracker/issues/60).
 
 Open **Settings** to set the tracker-wide maximum issues per wave or override
 it for the current roadmap. The default is 5 and either value can be set to a
@@ -84,6 +117,9 @@ settings.
 - `TRACKER_ALLOWED_REPOSITORIES` is a whitespace-separated list of
   `OWNER/REPO` names whose issue data may be shared with the tracker audience.
 - `TRACKER_GH` overrides the path to `gh`.
+- `TRACKER_BUILD_SHA` supplies the deployed commit (7–40 hex digits) for
+  the footer. Without it the server reads the checkout's HEAD at startup
+  and falls back to an unknown build when Git metadata is unavailable.
 
 On a Linux host with systemd, use the [example user service](deploy/roadmap-tracker.service).
 
@@ -124,7 +160,7 @@ continue to use the existing GitHub CLI identity.
    The policy maps each repository to the numeric GitHub IDs of its authorized
    operators. Look up an operator with `gh api users/LOGIN --jq .id`. Keep the
    client secret in the server's private environment file.
-3. On an enabled board, select **Sign in with GitHub**. The tracker checks that
+3. On an enabled board, select **Settings → Sign in with GitHub**. The tracker checks that
    the user is allowlisted, the app installation can write contents, and the
    user has push permission in that repository. A GitHub account with access
    to the board can still have read-only authorization. GitHub branch rules

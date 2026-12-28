@@ -1,11 +1,16 @@
 /* global document, location, history, scrollY, scrollTo, innerHeight, window, ResizeObserver, getComputedStyle */
+import { attention, noteRun, reviewPull } from './attention.mjs';
+import { routeDependencies } from './dependencies.mjs';
+import { sheetControls } from './sheet.mjs';
 import { isWaveComplete, schedule } from './waves.mjs';
 import { codexReasoningEfforts, maxIssuesPerWave } from './settings.mjs';
 import { addCodexAction } from './codex-card.mjs';
 import { createMergeActions } from './merge-card.mjs';
+import { createTabs, roadmapLabel } from './tabs.mjs';
+import { snapshots, stale } from './snapshots.mjs';
 
-const roadmap = new URL(location.href).searchParams.get('roadmap');
-const storageKey = 'roadmap-tracker:' + roadmap;
+let roadmap;
+let storageKey;
 const content = document.getElementById('content');
 const sync = document.getElementById('sync');
 const addMergeActions = createMergeActions(update);
@@ -125,22 +130,37 @@ function icon(parent, key) {
   return wrap;
 }
 
-function saved() {
+const contexts = new Map();
+const filters = { needs: 'Needs you', ready: 'Ready', active: 'Active' };
+let selected, expanded, openedWaves, filter, scrollPosition;
+
+function restoreBoard() {
+  observer?.disconnect();
+  outsideClickController?.abort();
+  let state = contexts.get(storageKey);
   try {
-    return JSON.parse(sessionStorage.getItem(storageKey)) || {};
+    state ??= JSON.parse(sessionStorage.getItem(storageKey));
   } catch {
-    return {};
+    // Keep ephemeral contexts working when storage is blocked.
   }
+  selected = typeof state?.selected === 'string' ? state.selected : null;
+  expanded = state?.expanded === true;
+  filter = Object.hasOwn(filters, state?.filter) ? state.filter : null;
+  openedWaves = new Set(Array.isArray(state?.opened) ? state.opened.filter(Number.isInteger) : []);
+  scrollPosition = state?.y;
 }
 
-let selected = saved().selected ?? null;
 function save() {
+  if (!storageKey || !content.querySelector('#plot')) return;
+  const state = { selected, expanded, filter, opened: [...openedWaves], y: scrollY };
+  contexts.set(storageKey, state);
   try {
-    sessionStorage.setItem(storageKey, JSON.stringify({ selected, y: scrollY }));
+    sessionStorage.setItem(storageKey, JSON.stringify(state));
   } catch {
     // Storage can be unavailable in private browsing.
   }
 }
+history.scrollRestoration = 'manual';
 window.addEventListener('pagehide', save);
 
 function render(snapshot, waveLimit) {
@@ -152,13 +172,15 @@ function render(snapshot, waveLimit) {
   const name = (item) =>
     item ? (item.id === String(item.number) ? '#' + item.number : item.id) : '';
   const owner = (issue) => (issue.reviewRequired ? 'Approval required' : 'No approval required');
-  const ready = all.filter((issue) => issue.ready);
-  const active = all.filter((issue) => issue.status === 'doing' || issue.status === 'pr');
   const beforeFocus = document.activeElement;
   const focusedIssue = beforeFocus?.dataset.issue;
-  const focusedDetail = beforeFocus?.id === 'detail-link' || beforeFocus?.id === 'detail-close';
   const focusedRelease = beforeFocus?.dataset.releaseFocus;
-  const top = content.childElementCount ? scrollY : saved().y;
+  const focusedControl = content.contains(beforeFocus) && beforeFocus.id;
+  const detailScroll = content.querySelector('#info')?.scrollTop ?? 0;
+  const top = content.querySelector('#plot') ? scrollY : scrollPosition;
+  outsideClickController?.abort();
+  outsideClickController = new AbortController();
+  const { signal } = outsideClickController;
   content.replaceChildren();
 
   document.title = snapshot.title + ' · Roadmap #' + snapshot.number;
@@ -174,43 +196,29 @@ function render(snapshot, waveLimit) {
     waves.length + ' waves · ' + all.length + ' issues · Max ' + waveLimit + ' per wave',
   );
 
-  const key = element('div', content);
-  key.id = 'key';
-  const owners = element('div', content);
-  owners.id = 'owners';
-  function legend(parent, type, text, count) {
-    const entry = element('span', parent, 'legend');
-    icon(entry, type);
-    element('span', entry, '', text);
-    element('b', entry, '', String(count));
+  const counters = element('div', content, 'counters');
+  const buttons = new Map();
+  for (const [type, title] of Object.entries(filters)) {
+    const button = element('button', counters, type, title + ' ');
+    button.id = 'filter-' + type;
+    const count = element('b', button);
+    button.onclick = () => {
+      filter = filter === type ? null : type;
+      updateCounters();
+      save();
+    };
+    buttons.set(type, { button, count });
   }
-  for (const [type, label] of Object.entries(labels))
-    legend(key, type, label, all.filter((issue) => issue.status === type).length);
-  legend(owners, 'agent', 'No approval required', all.filter((issue) => !issue.reviewRequired).length);
-  legend(owners, 'you', 'Your approval', all.filter((issue) => issue.reviewRequired).length);
-  const summary = [];
-  if (active.length)
-    summary.push(
-      'Active · ' +
-        active
-          .map((issue) =>
-            [
-              name(issue),
-              ...issue.open.map((pr) => 'PR #' + pr.number + ' · ' + pr.stage + ' · CI ' + pr.ci),
-            ].join(' · '),
-          )
-          .join(', '),
-    );
-  if (ready.length) summary.push('Ready now · ' + ready.map(name).join(', '));
-  if (all.length && !summary.length)
-    summary.push(
-      all.every((issue) => issue.status === 'done')
-        ? 'All development complete'
-        : 'No new starts ready',
-    );
-  element('span', owners, 'ready', summary.join(' / '));
-
-  if (!all.length) element('p', content, '', 'No sub-issues on GitHub.');
+  function updateCounters() {
+    for (const [type, { button, count }] of buttons) {
+      button.setAttribute('aria-pressed', String(type === filter));
+      count.textContent = all.filter((issue) => issue.presentation[type]).length;
+    }
+    for (const issue of all)
+      issue.outer.classList.toggle('dim', !!filter && !issue.presentation[filter]);
+  }
+  if (!all.length) element('p', content, 'notice', 'No sub-issues on GitHub.');
+  else if (all.every((issue) => issue.closed)) element('p', content, 'notice', 'All issues closed.');
   if (outside.size) {
     const pending = [...outside.values()].filter((issue) => issue.status !== 'done').length;
     element(
@@ -225,6 +233,8 @@ function render(snapshot, waveLimit) {
   plot.id = 'plot';
   const wires = svg('svg', plot, { class: 'links', 'aria-hidden': 'true' });
   const rows = element('div', plot);
+  const announcement = element('div', content, 'sr-only');
+  announcement.setAttribute('aria-live', 'polite');
   const info = element('section', plot);
   info.id = 'info';
   info.hidden = true;
@@ -236,12 +246,21 @@ function render(snapshot, waveLimit) {
     if (issue.cycle) return 'Dependency cycle';
     if (!issue.wave) return 'Depends on a cycle';
     if (issue.cancelled) return 'Closed without completion';
-    if (issue.ready) return 'Ready to start';
-    return labels[issue.status];
+    if (issue.presentation.ready) return 'Ready to start';
+    return '';
   }
 
   function blockers(issue) {
-    return issue.cancelled || issue.status === 'done' ? [] : issue.waiting;
+    return issue.closed || issue.cancelled ? [] : issue.waiting;
+  }
+
+  function primaryPull(issue) {
+    return reviewPull(issue) ?? issue.open[0];
+  }
+
+  function activityLabel(issue) {
+    if (issue.status === 'todo' || (issue.status === 'done' && !issue.closed)) return '';
+    return labels[issue.status];
   }
 
   const currentWaveIndex = waves.findIndex((cards) => !isWaveComplete(cards));
@@ -254,20 +273,44 @@ function render(snapshot, waveLimit) {
 
     const row = element('div', rows, 'r');
     row.dataset.wave = wave || 'unscheduled';
-    const heading = element('h2', row, 'wave');
+    const title = element('h2', row, 'wave');
+    const complete = wave && isWaveComplete(cards);
+    const heading = complete ? element('button', title) : title;
+    const body = element('div', row, 'wave-cards');
+    title.setAttribute('aria-label', wave
+      ? 'Wave ' + String(wave).padStart(2, '0') + (complete ? ' Completed' : '')
+      : 'Held');
+    if (complete) {
+      heading.id = 'wave-' + wave;
+      heading.dataset.summary = cards.length + (cards.length === 1 ? ' issue' : ' issues');
+      for (const issue of cards) issue.disclosure = heading;
+      const setOpen = (open) => {
+        body.hidden = !open;
+        heading.setAttribute('aria-expanded', String(open));
+        if (open) openedWaves.add(wave);
+        else openedWaves.delete(wave);
+      };
+      setOpen(openedWaves.has(wave) || cards.some((issue) => issue.id === selected));
+      heading.onclick = () => {
+        if (!body.hidden && cards.some((issue) => issue.id === selected)) choose(null, true);
+        setOpen(body.hidden);
+        layout();
+        save();
+      };
+    }
     if (wave) {
       element('span', heading, '', 'Wave');
       element('span', heading, 'num', String(wave).padStart(2, '0'));
-      if (isWaveComplete(cards)) element('span', heading, 'wave-complete', 'Completed');
+      if (complete) element('span', heading, 'wave-complete', 'Completed');
     } else {
       element('span', heading, '', 'Held');
     }
     const { releases, remaining } = releaseGroups(cards, wave ? snapshot.releaseAttributions : null);
     if (!releases.length) {
-      makeTrack(row, remaining);
+      makeTrack(body, remaining);
       return;
     }
-    const groups = element('div', row, 'release-groups');
+    const groups = element('div', body, 'release-groups');
     for (const { release, entries } of releases) {
       const heading = element('h3', groups, 'release-divider');
       const identity = [wave, release.repository, release.tag];
@@ -303,34 +346,38 @@ function render(snapshot, waveLimit) {
       const remaining = waiting.length - shown.length;
       if (remaining) shown.push(remaining + ' more');
       const blockerSummary = shown.length ? 'Blocked by ' + shown.join(' · ') : '';
-      const pull = issue.status === 'pr' ? issue.open[0] : null;
+      const pull = primaryPull(issue);
       const indicators = pull ? [
-        pull.stage === 'Draft' ? ['neutral', 'Draft'] : ['success', 'Ready'],
+        ...(issue.open.length > 1 ? [['neutral', 'PR #' + pull.number]] : []),
+        pull.stage === 'Draft' ? ['neutral', 'Draft'] : ['neutral', 'In review'],
         checkStates.get(pull.ci) ?? ['neutral', pull.ci ? 'Checks unknown' : 'No checks'],
       ] : [];
       const releaseFacts = changes.map((change) =>
         issueChangeName(issue, change) + ' · ' + releaseStates[change.state]);
-      const outer = element('div', track, 'item' + (issue.ready ? ' readyNode' : ''));
+      const outer = element('div', track, 'item');
       const btn = element('button', outer, 'node');
       btn.type = 'button';
       btn.dataset.issue = issue.id;
       btn.dataset.s = issue.status;
       btn.setAttribute('aria-controls', 'info');
       btn.setAttribute('aria-expanded', 'false');
-      btn.setAttribute(
-        'aria-label',
-        [
-          name(issue), issue.title, labels[issue.status], owner(issue), issueStateText(issue),
-          blockerSummary, ...indicators.map(([, text]) => text), ...releaseFacts,
-        ].filter(Boolean).join('. '),
-      );
       const meta = element('span', btn, 'meta');
       icon(meta, issue.status);
       element('span', meta, '', name(issue));
-      if (issue.ready) element('span', meta, 'ready-tag', 'Ready to start');
-      const role = icon(meta, issue.reviewRequired ? 'you' : 'agent');
-      if (issue.reviewRequired) element('span', role, '', 'Review');
+      const status = element('span', meta);
       element('span', btn, 'label', issue.title);
+      const reason = element('span', btn, 'reason');
+      issue.updateStatus = () => {
+        const state = issue.presentation = attention(issue);
+        status.className = 'state ' + (state.needs ? 'needs' : state.ready ? 'ready ready-tag' : state.active ? 'active' : '');
+        status.textContent = state.label;
+        reason.textContent = state.reasons.filter((text) => !indicators.some(([, title]) => title === text)).join(' · ');
+        btn.setAttribute('aria-label', [
+          name(issue), issue.title, state.label, ...state.reasons, activityLabel(issue), owner(issue),
+          issueStateText(issue), blockerSummary, ...indicators.map(([, text]) => text), ...releaseFacts,
+        ].filter(Boolean).join('. '));
+      };
+      issue.updateStatus();
       if (indicators.length) {
         const badges = element('span', btn, 'pr-indicators');
         for (const [tone, text] of indicators) {
@@ -386,10 +433,12 @@ function render(snapshot, waveLimit) {
       makeRow(unscheduled.slice(i, i + waveLimit), null);
   }
 
-  const foot = element('footer', content);
-  foot.id = 'foot';
-  const caption = element('span', foot);
-  const prerequisites = all.reduce((sum, issue) => sum + issue.after.length, 0);
+  updateCounters();
+  window.addEventListener('attentionchange', () => {
+    for (const issue of all) issue.updateStatus();
+    updateCounters();
+    if (selected) showStatus(byId.get(selected));
+  }, { signal });
 
   function highlight(id) {
     const current = byId.get(id);
@@ -410,7 +459,7 @@ function render(snapshot, waveLimit) {
 
   function showHover(id) {
     hovered = id;
-    if (!selected) highlight(hovered);
+    highlight(hovered ?? selected);
   }
 
   function refs(title, ids, empty) {
@@ -420,7 +469,17 @@ function render(snapshot, waveLimit) {
     for (const id of ids) {
       const item = reference(id);
       if (!item) continue;
-      const a = link(row, '', item.path);
+      const ref = element('div', row, 'reference');
+      if (byId.has(id)) {
+        const jump = element('button', ref, '', name(item));
+        jump.setAttribute('aria-label', 'Show ' + name(item) + ' on board');
+        jump.onclick = () => {
+          if (item.disclosure?.getAttribute('aria-expanded') === 'false') item.disclosure.click();
+          choose(id, true);
+        };
+      }
+      const a = link(ref, '', item.path);
+      a.title = 'View issue on GitHub';
       icon(a, item.status);
       element(
         'span',
@@ -440,42 +499,60 @@ function render(snapshot, waveLimit) {
     }
   }
 
-  function position() {
-    if (info.hidden) return;
-    const bounds = plot.getBoundingClientRect();
-    const card = byId.get(selected).btn.getBoundingClientRect();
-    const x = (card.left + card.right - info.offsetWidth) / 2 - bounds.left;
-    const below = card.bottom - bounds.top + 7;
-    const above = card.top - bounds.top - info.offsetHeight - 8;
-    info.style.left = Math.max(0, Math.min(bounds.width - info.offsetWidth, x)) + 'px';
-    info.style.top =
-      (below + info.offsetHeight > bounds.height && above >= 0 ? above : below) + 'px';
+  function showStatus(issue) {
+    const { label, reasons } = issue.presentation;
+    const text = [label, ...reasons].join(' · ');
+    const status = info.querySelector('.sheet-status');
+    if (status.textContent !== text) {
+      status.textContent = text;
+      status.classList.toggle('needs', issue.presentation.needs);
+      announcement.textContent = name(issue) + ' · ' + text;
+    }
+  }
+
+  function keepVisible() {
+    if (!selected || !info.isConnected) return;
+    const card = byId.get(selected).btn;
+    const { top, bottom } = card.getBoundingClientRect();
+    const limit = info.getBoundingClientRect().top - 12;
+    const offset = document.querySelector('.roadmap-bar')?.offsetHeight + 12 || 12;
+    if (top < offset || bottom > limit)
+      scrollTo(0, scrollY + Math.min(top - offset, bottom - limit));
+  }
+
+  function closeSheet() {
+    const card = byId.get(selected)?.btn;
+    choose(null, true);
+    card?.focus();
   }
 
   function choose(id, userAction = false) {
     byId.get(selected)?.btn.setAttribute('aria-expanded', 'false');
     const issue = byId.get(id);
     selected = issue?.id ?? null;
-    if (userAction) hovered = null;
+    if (userAction) {
+      hovered = null;
+      expanded = false;
+    }
     info.hidden = !issue;
     info.replaceChildren();
     highlight(selected ?? hovered);
     if (issue) {
       issue.btn.setAttribute('aria-expanded', 'true');
+      const setExpanded = sheetControls(info, element, expanded, (open) => {
+        expanded = open;
+        if (userAction || info.querySelector('#detail-link')) save();
+      }, closeSheet);
       const head = element('div', info, 'ih');
+      element('span', head, 'sheet-status');
+      showStatus(issue);
       const heading = element('h3', head);
       const issueLink = link(heading, name(issue) + ' · ' + issue.title + ' ↗', issue.path);
       issueLink.id = 'detail-link';
-      const close = element('button', head, 'close', 'Close');
-      close.id = 'detail-close';
-      close.type = 'button';
-      close.onclick = () => {
-        choose(null, true);
-        issue.btn.focus({ preventScroll: true });
-      };
+      issueLink.title = 'View issue on GitHub';
       const facts = element('div', info, 'facts');
       icon(facts, issue.status);
-      element('span', facts, '', labels[issue.status]);
+      if (activityLabel(issue)) element('span', facts, '', activityLabel(issue));
       element(
         'span',
         facts,
@@ -484,34 +561,22 @@ function render(snapshot, waveLimit) {
       );
       if (issue.pull && issue.status === 'done')
         link(facts, 'Merged PR #' + issue.pull.number, issue.pull.path);
-      const role = element('div', info, 'facts');
+      const role = element('div', info, 'facts full');
       icon(role, issue.reviewRequired ? 'you' : 'agent');
       element('span', role, '', owner(issue));
-      if (issue.reviewRequired) element('p', info, '', 'Human approval is outstanding.');
+      if (issue.reviewRequired) element('p', info, '', issue.waiting.length
+        ? 'Human approval after blockers clear.' : 'Human approval is outstanding.');
       if (issue.cancelled || !issue.wave)
         element('p', info, 'warning', issueStateText(issue));
+      const primary = primaryPull(issue);
       const pullRows = issue.open.map((pull) => {
-        const row = element('div', info, 'facts');
+        const row = element('div', info, pull === primary ? 'facts pr' : 'facts pr full');
         link(row, 'PR #' + pull.number, pull.path);
-        element('span', row, '', pull.stage + ' · CI ' + pull.ci);
+        const [tone, checks] = checkStates.get(pull.ci) ?? ['neutral', 'Checks unknown'];
+        element('span', row, 'pr-indicator', pull.stage + ' · ' + checks).dataset.tone = tone;
         return { row, pull };
       });
-      addMergeActions(pullRows, 'https://github.com' + snapshot.path, issueLink.href, element, position);
-      const changes = snapshot.releaseAttributions?.[issue.id] ?? [];
-      if (changes.length) {
-        element('h4', info, 'release-detail', 'Release status');
-        for (const change of changes) {
-          const row = element('div', info, 'facts');
-          releaseLink(row, issueChangeName(issue, change), '/' + change.repository + '/pull/' + change.number,
-            ['detail', issue.id, change.repository, change.number]);
-          element('span', row, '',
-            change.release ? 'Released in ' + change.release.tag : releaseStates[change.state]);
-        }
-      }
-      if (issue.labels.length) element('p', info, '', 'Labels · ' + issue.labels.join(', '));
-      if (!issue.closed && !issue.cancelled)
-        addCodexAction(info, element, issueLink.href, 'https://github.com' + snapshot.path, position);
-      element('div', info, 'sep');
+      addMergeActions(pullRows, 'https://github.com' + snapshot.path, issueLink.href, element, () => {});
       const waiting = blockers(issue);
       if (waiting.length) refs('Blocked by', waiting, '');
       const prerequisites = issue.after.filter((id) => !waiting.includes(id));
@@ -520,98 +585,51 @@ function render(snapshot, waveLimit) {
       if (internal.length || !waiting.length) refs('Requires', internal, 'No internal prerequisites');
       if (external.length) refs('External', external, '');
       refs('Required by', issue.next, 'No dependants');
-      position();
+      const actions = element('div', info, 'sheet-actions');
+      const launch = element('div', actions, 'launch' + (waiting.length || primary || issue.reviewRequired ? ' full' : ''));
+      if (!issue.closed && !issue.cancelled)
+        addCodexAction(launch, element, issueLink.href, 'https://github.com' + snapshot.path,
+          (run) => noteRun(issue.path, run), issue.presentation.run);
+      if (primary) {
+        link(actions, (reviewPull(issue) ? 'Review PR' : 'View PR') + ' on GitHub ↗', primary.path);
+      } else if (waiting.length) {
+        const inspect = element('button', actions, '', 'Inspect blockers');
+        inspect.onclick = () => {
+          setExpanded(true);
+          info.querySelector('.refs :is(button, a)')?.focus();
+        };
+      } else {
+        link(actions, 'View issue on GitHub ↗', issue.path);
+      }
+      const details = element('div', info, 'full');
+      const changes = snapshot.releaseAttributions?.[issue.id] ?? [];
+      if (changes.length) {
+        element('h4', details, 'release-detail', 'Release status');
+        for (const change of changes) {
+          const row = element('div', details, 'facts');
+          releaseLink(row, issueChangeName(issue, change), '/' + change.repository + '/pull/' + change.number,
+            ['detail', issue.id, change.repository, change.number]);
+          element('span', row, '',
+            change.release ? 'Released in ' + change.release.tag : releaseStates[change.state]);
+        }
+      }
+      if (issue.labels.length) element('p', details, '', 'Labels · ' + issue.labels.join(', '));
       if (userAction) {
         issueLink.focus({ preventScroll: true });
-        if (info.getBoundingClientRect().bottom > innerHeight)
-          info.scrollIntoView({ block: 'nearest' });
+        keepVisible();
       }
     }
     if (userAction) save();
   }
 
-  outsideClickController?.abort();
-  outsideClickController = new AbortController();
-  document.addEventListener(
-    'click',
-    (event) => {
-      if (selected && !info.contains(event.target) && !event.target.closest('.node, #merge-dialog'))
-        choose(null, true);
-    },
-    { signal: outsideClickController.signal },
-  );
-  plot.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape' && selected) {
-      const previous = byId.get(selected);
-      choose(null, true);
-      previous.btn.focus({ preventScroll: true });
-    }
-  });
+  header.addEventListener('click', () => choose(null, true));
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && selected && !document.querySelector('dialog[open]')) closeSheet();
+  }, { signal });
 
   function layout() {
-    position();
-    wires.replaceChildren();
-    edges = [];
-    if (getComputedStyle(wires).display === 'none') {
-      caption.textContent = prerequisites + ' prerequisites · See each issue for details';
-      return;
-    }
-    const bounds = plot.getBoundingClientRect();
-    const tracks = new Map([...rows.querySelectorAll('.track')].map((track, index) => [
-      track, { index, box: track.getBoundingClientRect() },
-    ]));
-    const track = tracks.values().next().value?.box;
-    if (!track) return;
-    const boxes = new Map(all.map((issue) => [issue.id, issue.btn.getBoundingClientRect()]));
-    const leftLane = track.left - bounds.left;
-    const rightLane = track.right - bounds.left;
-    for (const issue of all) {
-      const to = boxes.get(issue.id);
-      const toTrack = tracks.get(issue.outer.parentElement);
-      const inputs = issue.visible.slice().sort((a, b) => boxes.get(a).left - boxes.get(b).left);
-      inputs.forEach((id, index) => {
-        const from = boxes.get(id);
-        const parent = byId.get(id);
-        const fromTrack = tracks.get(parent.outer.parentElement);
-        const x =
-          (to.left + to.right) / 2 -
-          bounds.left +
-          (index - (inputs.length - 1) / 2) * Math.min(13, (to.width - 16) / inputs.length);
-        const y = to.top - bounds.top - 5;
-        const startX = (from.left + from.right) / 2 - bounds.left;
-        const startY = from.bottom - bounds.top;
-        const middle = (startY + y) / 2;
-        let path = 'M' + startX + ' ' + startY + ' V' + middle + ' H' + x + ' V' + y;
-        // Use the side lanes when another card row lies between the endpoints.
-        if (toTrack.index - fromTrack.index > 1 || from.bottom < fromTrack.box.bottom || to.top > toTrack.box.top) {
-          const laneOffset = ((issue.number + parent.number) % 4) * 3;
-          const lane =
-            startX + x < leftLane + rightLane ? leftLane - 3 - laneOffset : rightLane + laneOffset;
-          path =
-            'M' +
-            startX +
-            ' ' +
-            startY +
-            ' V' +
-            (startY + 7) +
-            ' H' +
-            lane +
-            ' V' +
-            (y - 6) +
-            ' H' +
-            x +
-            ' V' +
-            y;
-        }
-        const node = svg('g', wires, { 'data-from': id, 'data-to': issue.id });
-        svg('path', node, { d: path });
-        svg('path', node, { class: 'wing', d: 'M' + (x - 3.2) + ' ' + (y - 1) + 'h6.4l-3.2 5.1Z' });
-        edges.push({ node, from: id, to: issue.id });
-      });
-    }
-    caption.textContent =
-      edges.length + ' paths shown · ' + prerequisites + ' prerequisites in issue details';
-    highlight(selected ?? hovered);
+    edges = routeDependencies(plot, wires, all, svg);
+    highlight(hovered ?? selected);
   }
 
   choose(selected);
@@ -619,26 +637,28 @@ function render(snapshot, waveLimit) {
   observer?.disconnect();
   observer = new ResizeObserver(layout);
   observer.observe(rows);
-  const restoreFocus =
-    focusedDetail && selected
-      ? document.getElementById(beforeFocus.id)
-      : focusedRelease
-        ? [...content.querySelectorAll('[data-release-focus]')].find((link) => link.dataset.releaseFocus === focusedRelease)
-        : byId.get(focusedIssue)?.btn;
+  info.scrollTop = detailScroll;
+  const restoreFocus = focusedControl ? document.getElementById(focusedControl)
+    : focusedRelease
+      ? [...content.querySelectorAll('[data-release-focus]')].find((link) => link.dataset.releaseFocus === focusedRelease)
+      : byId.get(focusedIssue)?.btn;
   restoreFocus?.focus({ preventScroll: true });
   if (Number.isFinite(top)) scrollTo(0, top);
+  else {
+    const current = rows.querySelector('.r:has(.wave-cards:not([hidden]))');
+    if (current && current.getBoundingClientRect().top > innerHeight / 2)
+      current.scrollIntoView({ block: 'start' });
+  }
 }
 
 let observer;
 let outsideClickController;
-let version;
-let lastSync;
+let tabs;
 let snapshot;
-let waveLimit = maxIssuesPerWave.initial;
-let settingsWrites = 0;
-let updateTimer;
-let updating = false;
-let updateQueued = false;
+let waveLimit;
+const retry = document.getElementById('retry');
+const freshness = document.getElementById('freshness');
+const feed = snapshots(showSnapshot, (...args) => tabs.setBadge(...args));
 
 function boardEndpoint(path) {
   const endpoint = new URL(path, location.href);
@@ -646,68 +666,77 @@ function boardEndpoint(path) {
   return endpoint;
 }
 
-async function update() {
-  if (updating) {
-    updateQueued = true;
-    return;
-  }
-  clearTimeout(updateTimer);
-  updating = true;
-  let retry = 60000;
-  try {
-    const endpoint = boardEndpoint('/snapshot');
-    if (version) endpoint.searchParams.set('version', version);
-    const writesAtRequest = settingsWrites;
-    const response = await fetch(endpoint, { signal: AbortSignal.timeout(45000) });
-    const data = await response.json();
-    const previousLimit = waveLimit;
-    if (writesAtRequest === settingsWrites && data.waveLimit !== undefined) waveLimit = data.waveLimit;
-    if (data.roadmap) {
-      snapshot = data.roadmap;
-      version = data.version;
-    }
-    if (snapshot && (data.roadmap || previousLimit !== waveLimit)) render(snapshot, waveLimit);
-    lastSync = data.at || lastSync;
-    const stale = lastSync && (data.warning || Date.now() - Date.parse(lastSync) > 120000);
-    sync.textContent =
-      [
-        data.warning,
-        data.refreshing ? 'Checking GitHub…' : '',
-        lastSync
-          ? (stale ? 'Saved snapshot · ' : 'Last sync · ') + new Date(lastSync).toLocaleString()
-          : '',
-      ]
-        .filter(Boolean)
-        .join(' · ') || 'Waiting for GitHub…';
-    if (data.refreshing) retry = 2000;
-  } catch {
-    sync.textContent =
-      'Tracker unavailable · retrying' +
-      (lastSync ? ' · Saved snapshot · ' + new Date(lastSync).toLocaleString() : '');
-  }
-  updating = false;
-  updateTimer = setTimeout(update, updateQueued ? 0 : retry);
-  updateQueued = false;
-}
-function boardUrl(url) {
-  return '/?' + new URLSearchParams({ roadmap: url });
+function update() {
+  feed.refresh();
 }
 
-function roadmapLabel(url) {
-  return new URL(url).pathname.slice(1).replace('/issues/', ' #');
+function showSnapshot(entry) {
+  const saved = stale(entry);
+  sync.textContent = [
+    entry.warning,
+    entry.refreshing ? 'Checking GitHub…' : '',
+    Number.isFinite(Date.parse(entry.at))
+      ? (saved ? 'Saved snapshot · ' : 'Last sync · ') + new Date(entry.at).toLocaleString()
+      : entry.roadmap ? 'Snapshot time unavailable' : '',
+  ].filter(Boolean).join(' · ') || 'Waiting for GitHub…';
+  sync.classList.toggle('busy', entry.refreshing);
+  retry.hidden = !entry.warning && (!saved || !entry.roadmap);
+  if (entry.roadmap && (snapshot !== entry.roadmap || waveLimit !== entry.waveLimit)) {
+    snapshot = entry.roadmap;
+    waveLimit = entry.waveLimit;
+    render(snapshot, waveLimit);
+  }
+}
+
+function switchBoard(url, open) {
+  if (roadmap !== url || !url) {
+    save();
+    roadmap = url;
+    storageKey = url && 'roadmap-tracker:context:v1:' + url;
+    snapshot = null;
+    content.replaceChildren();
+    restoreBoard();
+    document.getElementById('merge-status').hidden = true;
+    document.getElementById('empty-tabs').hidden = Boolean(url);
+    document.getElementById('roadmap-override-form').hidden = !url;
+    freshness.hidden = !url;
+    retry.hidden = true;
+    sync.classList.add('busy');
+    sync.textContent = 'Checking GitHub…';
+    document.title = url ? roadmapLabel(url) : 'Roadmap tracker';
+    showGitHubAuth();
+  }
+  feed.select(url, open);
 }
 
 async function showRoadmaps() {
-  const response = await fetch('/roadmaps', { signal: AbortSignal.timeout(10000) });
-  const urls = await response.json();
-  const nav = document.getElementById('roadmaps');
-  for (const url of urls) {
-    const item = element('a', nav, '', roadmapLabel(url));
-    item.href = boardUrl(url);
-    if (url === (roadmap || urls[0])) item.setAttribute('aria-current', 'page');
+  retry.hidden = true;
+  sync.classList.add('busy');
+  sync.textContent = 'Loading roadmaps…';
+  const controls = document.querySelectorAll('.roadmap-bar button');
+  for (const button of controls) button.disabled = true;
+  try {
+    const response = await fetch('/roadmaps', { signal: AbortSignal.timeout(10000) });
+    if (!response.ok) throw Error();
+    const urls = await response.json();
+    const build = response.headers.get('X-Tracker-Build');
+    if (build) document.getElementById('build-sha').textContent = build;
+    const requested = new URL(location.href).searchParams.get('roadmap')?.toLowerCase().replace(/\/$/, '');
+    tabs = createTabs(urls, requested, switchBoard, () => dialog.showModal());
+    tabs.start();
+    for (const button of controls) button.disabled = false;
+  } catch {
+    sync.classList.remove('busy');
+    sync.textContent = 'Cannot load registered roadmaps. Check your connection and permissions.';
+    retry.hidden = false;
   }
-  nav.hidden = false;
 }
+
+retry.onclick = () => {
+  if (!tabs) return showRoadmaps();
+  sync.classList.add('busy');
+  update();
+};
 
 const githubSignIn = document.getElementById('github-sign-in');
 const githubSignOut = document.getElementById('github-sign-out');
@@ -722,7 +751,11 @@ async function githubAuthRequest(path, method = 'GET') {
   return response.json();
 }
 
+let authRevision = 0;
 async function showGitHubAuth() {
+  const revision = ++authRevision;
+  githubSignIn.hidden = githubSignOut.hidden = true;
+  githubAuthStatus.textContent = 'Checking GitHub access…';
   const page = new URL(location.href);
   const failed = page.searchParams.has('github-auth');
   if (failed) {
@@ -731,6 +764,7 @@ async function showGitHubAuth() {
   }
   try {
     const state = await githubAuthRequest('status');
+    if (revision !== authRevision) return;
     githubSignIn.hidden = !state.available || Boolean(state.login);
     githubSignOut.hidden = !state.login;
     if (failed) githubAuthStatus.textContent = 'GitHub sign-in was unsuccessful.';
@@ -738,10 +772,12 @@ async function showGitHubAuth() {
       const status = state.authorized ? 'authorized for this repository' :
         state.unavailable ? 'authorization unavailable' : 'read-only on this repository';
       githubAuthStatus.textContent = 'GitHub · ' + state.login + ' · ' + status;
-    } else githubAuthStatus.textContent = '';
+    } else githubAuthStatus.textContent = state.available ? 'GitHub · Signed out' : 'GitHub · Read-only';
   } catch {
-    if (failed) githubAuthStatus.textContent = 'GitHub sign-in was unsuccessful.';
+    if (revision !== authRevision) return;
+    githubAuthStatus.textContent = failed ? 'GitHub sign-in was unsuccessful.' : 'GitHub permissions unavailable.';
   }
+  if (failed && !settingsDialog.open) document.getElementById('open-settings').click();
 }
 
 githubSignIn.addEventListener('click', async () => {
@@ -769,7 +805,6 @@ githubSignOut.addEventListener('click', async () => {
     githubSignOut.disabled = false;
   }
 });
-showGitHubAuth();
 
 const dialog = document.getElementById('roadmap-dialog');
 const form = document.getElementById('roadmap-form');
@@ -804,7 +839,8 @@ async function addRoadmap(url) {
     });
     const data = await response.json();
     if (response.ok && data.url) {
-      location.assign(boardUrl(data.url));
+      dialog.close();
+      tabs.add(data.url);
       return '';
     }
     return data.error || 'The tracker is unavailable. Try again in a moment.';
@@ -830,13 +866,17 @@ function resetRepositoryBrowser() {
   form.hidden = false;
 }
 
-document.getElementById('add-roadmap').addEventListener('click', () => dialog.showModal());
 cancelRoadmap.addEventListener('click', () => dialog.close());
 cancelRepository.addEventListener('click', () => dialog.close());
 dialog.addEventListener('cancel', (event) => {
   if (addingRoadmap) event.preventDefault();
 });
 dialog.addEventListener('close', () => {
+  addingRoadmap = false;
+  saveRoadmap.disabled = cancelRoadmap.disabled = browseRoadmap.disabled = false;
+  input.readOnly = repositoryInput.readOnly = backToIssue.disabled = cancelRepository.disabled = false;
+  saveRoadmap.textContent = 'Add roadmap';
+  document.getElementById('registered-list').replaceChildren();
   form.reset();
   error.textContent = '';
   resetRepositoryBrowser();
@@ -1083,13 +1123,8 @@ async function saveSettings(scope, value) {
   settingsStatus.textContent = 'Saving settings…';
   try {
     const data = await requestSettings({ name: 'maxIssuesPerWave', scope, value });
-    settingsWrites++;
     showSettings(data, scope);
-    const nextLimit = data.maxIssuesPerWave.effective;
-    if (nextLimit !== waveLimit) {
-      waveLimit = nextLimit;
-      if (snapshot) render(snapshot, waveLimit);
-    }
+    feed.settings(data.maxIssuesPerWave.effective);
     settingsStatus.textContent = 'Settings saved.';
   } catch (error) {
     settingsStatus.textContent = error.name === 'TimeoutError' ? 'Could not reach the tracker.' : error.message;
@@ -1118,5 +1153,4 @@ codexSettingsForm.addEventListener('submit', (event) => {
 document.getElementById('reset-codex-defaults').addEventListener('click', () =>
   saveCodexSettings({ model: null, reasoningEffort: null }));
 
-showRoadmaps().catch(() => {});
-update();
+showRoadmaps();
