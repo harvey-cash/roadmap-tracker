@@ -3,6 +3,7 @@ const fs = require('node:fs/promises');
 const { join, resolve } = require('node:path');
 const { createHash } = require('node:crypto');
 const github = require('./github.cjs');
+const { retainReleasedAttributions } = require('./release-attribution.cjs');
 const { loadRegistrations, loadRoadmaps, parseIssueUrl, parseRepositoryUrl } = require('./roadmaps.cjs');
 const { openSettings } = require('./settings.cjs');
 const { openCodexLauncher, readLauncherConfig } = require('./codex-launcher.cjs');
@@ -379,13 +380,14 @@ function service({
         throw Error('Unexpected GitHub roadmap');
       const limit = roadmapSettings(number).maxIssuesPerWave.effective;
       let previous = state.history?.waves;
+      const saved = state.snapshot ? JSON.parse(state.snapshot.body) : null;
       if (state.snapshot && state.snapshot.at === state.history?.at && state.history.limit !== limit)
-        previous = waveHistory(JSON.parse(state.snapshot.body), limit, previous);
+        previous = waveHistory(saved, limit, previous);
       const waves = waveHistory(data, limit, previous);
-      let body = JSON.stringify({ ...data, waveHistory: waves });
+      const releaseAttributions = retainReleasedAttributions(data.releaseAttributions, saved?.releaseAttributions);
+      let body = JSON.stringify({ ...data, releaseAttributions, waveHistory: waves });
       if (Buffer.byteLength(body) > maxBytes && data.releaseAttributions) {
-        const { releaseAttributions, ...core } = data;
-        body = JSON.stringify({ ...core, waveHistory: waves });
+        body = JSON.stringify({ ...data, releaseAttributions: undefined, waveHistory: waves });
       }
       if (Buffer.byteLength(body) > maxBytes) throw Error('Roadmap exceeds tracker snapshot limit');
       const at = new Date().toISOString();
