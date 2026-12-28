@@ -847,6 +847,7 @@ test('release dividers split wave history without duplicating cards or moving de
   const first = { repository: 'example/demo', tag: 'v1.0.0', publishedAt: '2026-01-01T00:00:00Z' };
   const second = { repository: 'example/other', tag: 'v1.1.0-rc.1', publishedAt: '2026-01-02T00:00:00Z' };
   const later = { repository: 'example/demo', tag: 'v1.2.0', publishedAt: '2026-01-03T00:00:00Z' };
+  let title = 'Fixture roadmap';
   const fact = (number, state, release) => ({
     repository: release?.repository ?? 'example/demo', number, state, release,
   });
@@ -861,7 +862,7 @@ test('release dividers split wave history without duplicating cards or moving de
     cacheDir: dir,
     refreshInterval: 1000,
     read: async ({ number, path }) => ({
-      number, path, title: 'Fixture roadmap',
+      number, path, title,
       issues: [
         makeIssue(1, [], { closed: true, status: 'done' }),
         makeIssue(2, [], { status: 'done' }),
@@ -888,6 +889,10 @@ test('release dividers split wave history without duplicating cards or moving de
   const group = (index) => wave.locator('.track').nth(index);
   const ids = (track) => track.locator('.node').evaluateAll((nodes) => nodes.map((node) => node.dataset.issue));
   const card = wave.getByRole('button', { name: /^#2\b/ });
+  const refresh = async () => {
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+    await page.clock.fastForward(60000);
+  };
   await expect(dividers).toHaveText([
     'Release v1.0.0 · example/demo', 'Release v1.1.0-rc.1 · example/other', 'Remaining work',
   ]);
@@ -909,6 +914,19 @@ test('release dividers split wave history without duplicating cards or moving de
   const routed = await page.locator('.links g[data-from="1"][data-to="6"] > path').first().getAttribute('d');
   assert.equal(routed.match(/H/g).length, 2);
 
+  const focusTargets = [
+    wave.getByRole('link', { name: 'Release v1.0.0 · example/demo' }),
+    group(0).getByRole('link', { name: '#2 · Fixture issue 2' }),
+    group(0).getByRole('link', { name: 'PR #21 · Released' }),
+  ];
+  for (const [index, target] of focusTargets.entries()) {
+    await target.focus();
+    title = 'Refreshed release board ' + (index + 1);
+    await refresh();
+    await expect(page.getByRole('heading', { name: title, exact: true })).toBeVisible();
+    await expect(target).toBeFocused();
+  }
+
   await page.setViewportSize({ width: 375, height: 812 });
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
   await card.focus();
@@ -918,20 +936,21 @@ test('release dividers split wave history without duplicating cards or moving de
   await expect(detail.getByText('Release unknown', { exact: true })).toBeVisible();
   await expect(detail.getByText('Not merged', { exact: true })).toBeVisible();
 
+  const detailPull = detail.getByRole('link', { name: 'PR #22', exact: true });
+  await detailPull.focus();
   releaseAttributions = { ...releaseAttributions, 2: [
     fact(21, 'released', first), fact(22, 'released', later), fact(23, 'unknown'), fact(24, 'unmerged'),
   ] };
-  await new Promise((resolve) => setTimeout(resolve, 1100));
-  await page.clock.fastForward(60000);
+  await refresh();
   await expect(wave.getByRole('link', { name: 'Release v1.2.0 · example/demo' })).toBeVisible();
   await expect(detail.getByText('Released in v1.2.0', { exact: true })).toBeVisible();
+  await expect(detailPull).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(card).toBeFocused();
   assert.equal(await wave.locator('.node').count(), 5);
 
   releaseAttributions = {};
-  await new Promise((resolve) => setTimeout(resolve, 1100));
-  await page.clock.fastForward(60000);
+  await refresh();
   await expect(dividers).toHaveCount(0);
   assert.equal(await wave.locator('.track').count(), 1);
   assert.deepEqual(await ids(group(0)), ['1', '2', '3', '4', '5']);

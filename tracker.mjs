@@ -57,6 +57,12 @@ function link(parent, title, path) {
   return anchor;
 }
 
+function releaseLink(parent, title, path, identity) {
+  const anchor = link(parent, title, path);
+  anchor.dataset.releaseFocus = JSON.stringify(identity);
+  return anchor;
+}
+
 function releaseOrder(a, b) {
   return Date.parse(a.release.publishedAt) - Date.parse(b.release.publishedAt) ||
     a.release.repository.localeCompare(b.release.repository) ||
@@ -148,6 +154,7 @@ function render(snapshot, waveLimit) {
   const beforeFocus = document.activeElement;
   const focusedIssue = beforeFocus?.dataset.issue;
   const focusedDetail = beforeFocus?.id === 'detail-link' || beforeFocus?.id === 'detail-close';
+  const focusedRelease = beforeFocus?.dataset.releaseFocus;
   const top = content.childElementCount ? scrollY : saved().y;
   content.replaceChildren();
 
@@ -260,9 +267,11 @@ function render(snapshot, waveLimit) {
     const groups = element('div', row, 'release-groups');
     for (const { release, entries } of releases) {
       const heading = element('h3', groups, 'release-divider');
-      link(heading, 'Release ' + release.tag + ' · ' + release.repository,
-        '/' + release.repository + '/releases/tag/' + encodeURIComponent(release.tag));
-      makeTrack(groups, entries);
+      const identity = [wave, release.repository, release.tag];
+      releaseLink(heading, 'Release ' + release.tag + ' · ' + release.repository,
+        '/' + release.repository + '/releases/tag/' + encodeURIComponent(release.tag),
+        ['divider', ...identity]);
+      makeTrack(groups, entries, identity);
     }
     if (remaining.length) {
       element('h3', groups, 'release-divider release-remaining', 'Remaining work');
@@ -270,14 +279,17 @@ function render(snapshot, waveLimit) {
     }
   }
 
-  function makeTrack(parent, entries) {
+  function makeTrack(parent, entries, releaseIdentity) {
     const track = element('div', parent, 'track');
     for (const { issue, changes, reference: releaseReference } of entries) {
       if (releaseReference) {
         const outer = element('div', track, 'item release-reference');
-        link(outer, name(issue) + ' · ' + issue.title, issue.path);
+        releaseLink(outer, name(issue) + ' · ' + issue.title, issue.path,
+          ['issue', ...releaseIdentity, issue.id]);
         for (const change of changes)
-          link(outer, issueChangeName(issue, change) + ' · Released', '/' + change.repository + '/pull/' + change.number);
+          releaseLink(outer, issueChangeName(issue, change) + ' · Released',
+            '/' + change.repository + '/pull/' + change.number,
+            ['pull', ...releaseIdentity, issue.id, change.repository, change.number]);
         continue;
       }
       const waiting = blockers(issue);
@@ -485,7 +497,8 @@ function render(snapshot, waveLimit) {
         element('h4', info, 'release-detail', 'Release status');
         for (const change of changes) {
           const row = element('div', info, 'facts');
-          link(row, issueChangeName(issue, change), '/' + change.repository + '/pull/' + change.number);
+          releaseLink(row, issueChangeName(issue, change), '/' + change.repository + '/pull/' + change.number,
+            ['detail', issue.id, change.repository, change.number]);
           element('span', row, '',
             change.release ? 'Released in ' + change.release.tag : releaseStates[change.state]);
         }
@@ -602,7 +615,9 @@ function render(snapshot, waveLimit) {
   const restoreFocus =
     focusedDetail && selected
       ? document.getElementById(beforeFocus.id)
-      : byId.get(focusedIssue)?.btn;
+      : focusedRelease
+        ? [...content.querySelectorAll('[data-release-focus]')].find((link) => link.dataset.releaseFocus === focusedRelease)
+        : byId.get(focusedIssue)?.btn;
   restoreFocus?.focus({ preventScroll: true });
   if (Number.isFinite(top)) scrollTo(0, top);
 }
