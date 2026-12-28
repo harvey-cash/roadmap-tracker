@@ -7,6 +7,7 @@ const { retainReleasedAttributions } = require('./release-attribution.cjs');
 const { loadRegistrations, loadRoadmaps, parseIssueUrl, parseRepositoryUrl } = require('./roadmaps.cjs');
 const { openSettings } = require('./settings.cjs');
 const { openCodexLauncher, readLauncherConfig } = require('./codex-launcher.cjs');
+const { createTailscaleIngress } = require('./tailscale-ingress.cjs');
 const { definitions, isSettingValue, maxIssuesPerWave } = require('./settings.mjs');
 const { schedule } = require('./waves.mjs');
 const { authConfig, createGitHubAuth } = require('./github-auth.cjs');
@@ -112,6 +113,7 @@ function service({
     repo?.nameWithOwner?.toLowerCase() === requested.repository && canShare(repo);
   const merge = mergePullRequests && githubAuth ? createPullRequestMerger(githubAuth, githubMergeFetch) : null;
   const launcher = openCodexLauncher(codex, { lookupIssue, cacheDir, ...codexRuntime });
+  const tailscale = codex?.tailscale && createTailscaleIngress(codex.tailscale, host, handleRequest);
   const registryFile = join(cacheDir, 'roadmaps.json');
   const registrations = loadRegistrations(registryFile);
   const settings = openSettings(join(cacheDir, 'settings.json'));
@@ -237,15 +239,20 @@ function service({
       !card.closed && !card.cancelled);
   }
 
-  async function codexResponse(req, { pathname, searchParams }) {
+  async function codexResponse(req, { pathname, searchParams }, tailscaleAuthorized) {
     if (!launcher) return [404, { error: 'Codex launching is disabled.' }];
-    const authorized = launcher.authorize(req.headers.authorization);
-    if (req.headers['sec-fetch-site'] === 'cross-site')
+    const authorized = tailscale ? tailscaleAuthorized : launcher.authorize(req.headers.authorization);
+    if (req.headers['sec-fetch-site'] === 'cross-site' ||
+        (tailscale && req.headers['sec-fetch-site'] === 'same-site'))
       return [403, { error: 'Codex launching requires operator authorization.' }];
     if (req.method === 'GET' && pathname === '/codex-runs') {
       const issues = searchParams.getAll('issue');
       const issue = issues.length === 1 && parseIssueUrl(issues[0]);
       const available = Boolean(issue && codexBoardIssue(searchParams, issue));
+      if (tailscale) {
+        if (!authorized || !available) return [200, { available: false }];
+        return [200, { available, authMode: 'tailscale', run: launcher.forIssue(issue.url) ?? null }];
+      }
       if (!req.headers.authorization || !available) return [200, { available }];
       if (!authorized) return [403, { available, error: 'Codex operator token was not accepted.' }];
       return [200, { available, run: launcher.forIssue(issue.url) ?? null }];
@@ -257,7 +264,8 @@ function service({
     }
     if (req.method !== 'POST' || pathname !== '/codex-runs')
       return [405, { error: 'Unsupported Codex launcher request.' }];
-    if (!sameOrigin(req)) return [403, { error: 'Send Codex starts from the tracker origin.' }];
+    if (!sameOrigin(req) || (tailscale && req.headers.origin !== 'https://' + host))
+      return [403, { error: 'Send Codex starts from the tracker origin.' }];
     if (req.headers['content-type'] !== 'application/json')
       return [415, { error: 'Send the issue URL as JSON.' }];
     const [status, data] = await readJson(req);
@@ -265,7 +273,7 @@ function service({
     const issue = data && typeof data.issue === 'string' && Object.keys(data).length === 1 &&
       parseIssueUrl(data.issue.trim());
     if (!issue) return [400, { error: 'Send a GitHub issue URL.' }];
-    if (searchParams.has('roadmap') && !codexBoardIssue(searchParams, issue))
+    if ((tailscale || searchParams.has('roadmap')) && !codexBoardIssue(searchParams, issue))
       return [404, { error: 'Codex is unavailable for this roadmap issue.' }];
     return launcher.start(issue, canShareRequestedRepository);
   }
@@ -433,7 +441,7 @@ function service({
     }
   }
 
-  const server = http.createServer(async (req, res) => {
+  async function handleRequest(req, res, tailscaleAuthorized = false) {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader(
@@ -469,7 +477,7 @@ function service({
         return res.end(JSON.stringify(body));
       }
       if (url.pathname === '/codex-runs' || url.pathname.startsWith('/codex-runs/')) {
-        const [status, body] = await codexResponse(req, url);
+        const [status, body] = await codexResponse(req, url, tailscaleAuthorized);
         res.writeHead(status, { 'Content-Type': 'application/json' });
         return res.end(JSON.stringify(body));
       }
@@ -555,7 +563,12 @@ function service({
       res.writeHead(503);
       return res.end(JSON.stringify({ warning: 'Tracker unavailable · retrying' }));
     }
-  });
+  }
+  const server = http.createServer((req, res) => handleRequest(req, res));
+  if (tailscale) {
+    server.listenTailscale = tailscale.listen;
+    server.once('close', () => tailscale.close());
+  }
   server.maxConnections = 64;
   return server;
 }
@@ -563,13 +576,17 @@ if (require.main === module) {
   const port = Number(process.env.TRACKER_PORT || 4285);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw Error('Invalid tracker port');
   const config = authConfig(process.env);
-  service({
+  const server = service({
     roadmaps: (process.env.TRACKER_ROADMAPS || '').trim().split(/\s+/).filter(Boolean),
     allowedRepositories: (process.env.TRACKER_ALLOWED_REPOSITORIES || '').trim().split(/\s+/).filter(Boolean),
     codex: readLauncherConfig(),
     host: process.env.TRACKER_HOST,
     githubAuth: config ? createGitHubAuth(config) : undefined,
     mergePullRequests: process.env.TRACKER_GITHUB_MERGE_ENABLED === '1',
-  }).listen(port, 'localhost');
+  });
+  Promise.resolve(server.listenTailscale?.()).then(() => server.listen(port, 'localhost')).catch((error) => {
+    console.error(error.message);
+    process.exitCode = 1;
+  });
 }
 module.exports = { service };

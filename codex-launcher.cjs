@@ -19,10 +19,13 @@ function gitRemoteRepository(url) {
 function readLauncherConfig(env = process.env) {
   const repositories = env.TRACKER_CODEX_REPOSITORIES;
   const token = env.TRACKER_CODEX_TOKEN;
-  if (!repositories && !token) return;
+  const socketPath = env.TRACKER_CODEX_TAILSCALE_SOCKET;
+  const users = env.TRACKER_CODEX_TAILSCALE_USERS;
+  if (!repositories && !token && !socketPath && !users) return;
   return {
     repositories: JSON.parse(repositories || '{}'),
     token,
+    tailscale: socketPath || users ? { socketPath, users: (users || '').trim().split(/\s+/).filter(Boolean) } : undefined,
     executable: env.TRACKER_CODEX || 'codex',
   };
 }
@@ -88,8 +91,10 @@ const digest = (value) => createHash('sha256').update(value).digest();
 
 function openCodexLauncher(options, { lookupIssue, cacheDir, git = runGit, startProcess = spawn }) {
   if (!options) return null;
-  const { token, repositories, executable = 'codex' } = options;
-  if (typeof token !== 'string' || !/^[A-Za-z0-9._~-]{32,256}$/.test(token))
+  const { token, tailscale, repositories, executable = 'codex' } = options;
+  if (tailscale && token)
+    throw Error('Choose either Codex Tailscale authorization or TRACKER_CODEX_TOKEN');
+  if (!tailscale && (typeof token !== 'string' || !/^[A-Za-z0-9._~-]{32,256}$/.test(token)))
     throw Error('Configure a TRACKER_CODEX_TOKEN with at least 32 URL-safe characters');
   if (!repositories || typeof repositories !== 'object' || Array.isArray(repositories) ||
       typeof executable !== 'string' || (!isAbsolute(executable) && !/^[a-z\d_-]+$/i.test(executable)))
@@ -106,7 +111,7 @@ function openCodexLauncher(options, { lookupIssue, cacheDir, git = runGit, start
   }
   if (!checkouts.size) throw Error('Configure at least one Codex repository checkout');
 
-  const secret = digest(token);
+  const secret = tailscale ? null : digest(token);
   const runs = new Map();
   const active = new Map();
   const runsDir = resolve(cacheDir, 'codex-worktrees');
@@ -189,7 +194,7 @@ function openCodexLauncher(options, { lookupIssue, cacheDir, git = runGit, start
     supports: (repository) => checkouts.has(repository),
     authorize: (header) => {
       const match = /^Bearer ([A-Za-z0-9._~-]{32,256})$/i.exec(header ?? '');
-      return !!match && timingSafeEqual(secret, digest(match[1]));
+      return !!secret && !!match && timingSafeEqual(secret, digest(match[1]));
     },
     get: (id) => runs.get(id),
     forIssue: (url) => active.get(url) || [...runs.values()].findLast((run) => run.issue === url),

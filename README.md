@@ -268,4 +268,60 @@ Run statuses are kept for the lifetime of the tracker process. Task worktrees
 and branches are retained under the configured checkout and
 `TRACKER_CACHE/codex-worktrees/` for inspection and cleanup after work ends.
 
+### Authorize Codex launches with Tailscale Serve
+
+On a Linux installation behind HTTPS [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve),
+you can use the Tailscale identity of the device's signed-in user to authorize
+Codex starts and run status. Allowlisted users still confirm the exact issue
+before a start. Board viewers without an allowlisted user identity, including
+tagged devices, can read the tracker without seeing its Codex controls.
+GitHub OAuth remains the authorization for GitHub merges.
+
+Keep the existing repository and checkout settings. To migrate a systemd
+installation from bearer tokens, first note the current HTTPS port and Serve
+target with `tailscale serve status`. Create a service drop-in with a dedicated
+runtime directory:
+
+```ini
+[Service]
+RuntimeDirectory=roadmap-tracker-serve
+RuntimeDirectoryMode=0700
+```
+
+Set the following in the tracker service environment and remove
+`TRACKER_CODEX_TOKEN`. Use the exact Serve hostname (including a non-default
+port) and a space-separated list of exact Tailscale login names. Use an
+absolute socket path in the tracker-owned runtime directory. For a user unit,
+that directory is under `/run/user/<uid>/`. For a system unit it is under `/run/`.
+
+```sh
+TRACKER_HOST=tracker.example.ts.net:7449
+TRACKER_CODEX_TAILSCALE_SOCKET=/run/user/1000/roadmap-tracker-serve/https.sock
+TRACKER_CODEX_TAILSCALE_USERS='you@example.com'
+```
+
+Reload and restart the tracker unit (`systemctl --user daemon-reload` and
+`systemctl --user restart roadmap-tracker` for a user unit) and switch the
+existing HTTPS Serve endpoint to that socket:
+
+```sh
+sudo tailscale serve --bg --https=7449 unix:/run/user/1000/roadmap-tracker-serve/https.sock
+```
+
+Use a current Tailscale release with Unix socket Serve support. The root-run
+Tailscale daemon connects to the socket in the private runtime directory.
+Use Serve for this endpoint so it stays on the tailnet. The tracker trusts
+Serve's identity and forwarded host only on this socket. Its usual localhost
+TCP listener continues serving board and health requests, and rejects Codex
+launch authorization in this mode. The tracker leaves an occupied socket path
+intact and reports a failed bind. Keep the runtime directory dedicated to
+this service so systemd can clean it up when the service stops or restarts.
+
+After migrating, inspect the board from an allowlisted user device and confirm
+that the launch dialog opens without a token. From a non-allowlisted device,
+verify the board loads and the launch controls stay hidden. Check the usual
+localhost health URL and GitHub sign-in independently. To return to bearer
+mode, remove the two `TRACKER_CODEX_TAILSCALE_*` settings, restore
+`TRACKER_CODEX_TOKEN`, restart the tracker, and restore the previous Serve target.
+
 [MIT license](LICENSE)

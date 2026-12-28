@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const { test } = require('node:test');
 const fs = require('node:fs/promises');
+const http = require('node:http');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { chromium, expect } = require('@playwright/test');
@@ -1130,4 +1131,101 @@ test('issue details authorize a Codex start and recover the exact run without re
   assert.ok(requests.every(({ url, body }) => !url.includes(token) && !JSON.stringify(body).includes(token)));
   assert.doesNotMatch(JSON.stringify(await page.context().storageState()), /test-operator-/);
   assert.doesNotMatch(await page.evaluate(() => JSON.stringify(sessionStorage)), /test-operator-/);
+});
+
+test('Tailscale operators confirm a Codex launch and recover the run without a token', async (t) => {
+  const dir = await fs.mkdtemp(join(await fs.realpath(tmpdir()), 'tracker-browser-serve-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const socketPath = join(dir, 'serve.sock');
+  const operator = 'owner@example.com';
+  let login = operator;
+  const proxy = http.createServer((req, res) => {
+    const headers = { ...req.headers };
+    // Emulate Serve adding the verified login and forwarding the HTTPS origin.
+    delete headers['tailscale-user-login'];
+    if (login) headers['tailscale-user-login'] = login;
+    if (headers.origin === 'http://' + headers.host) headers.origin = 'https://' + headers.host;
+    headers['x-forwarded-host'] = headers.host;
+    headers['x-forwarded-proto'] = 'https';
+    headers.host = 'localhost';
+    const upstream = http.request({ socketPath, path: req.url, method: req.method, headers }, (response) => {
+      res.writeHead(response.statusCode, response.headers);
+      response.pipe(res);
+    });
+    upstream.on('error', () => res.writeHead(502).end());
+    req.pipe(upstream);
+  });
+  await new Promise((resolve) => proxy.listen(0, 'localhost', resolve));
+  t.after(() => closeTestServer(proxy));
+  const host = 'localhost:' + proxy.address().port;
+  const roadmap = 'https://github.com/example/demo/issues/285';
+  const processes = [];
+  const server = service({
+    host, roadmaps: [roadmap], cacheDir: dir,
+    read: async ({ number, path }) => ({ number, path, issues: [makeIssue(1)], external: [] }),
+    codex: {
+      tailscale: { socketPath, users: [operator] }, executable: process.execPath,
+      repositories: { 'example/demo': { checkout: dir, base: 'main' } },
+    },
+    lookupIssue: async ({ repository, number }) => ({
+      nameWithOwner: repository, visibility: 'PUBLIC',
+      issueOrPullRequest: { __typename: 'Issue', number, state: 'OPEN' },
+    }),
+    codexRuntime: {
+      git: async (cwd, [verb, arg]) => {
+        if (verb === 'rev-parse') return arg === '--show-toplevel' ? cwd : 'a'.repeat(40);
+        if (verb === 'remote') return 'https://github.com/example/demo.git';
+        if (verb === 'ls-tree') return '100644 blob fixture';
+        return '';
+      },
+      startProcess: () => {
+        const child = new EventEmitter();
+        processes.push(child);
+        queueMicrotask(() => child.emit('spawn'));
+        return child;
+      },
+    },
+  });
+  await server.listenTailscale();
+  await new Promise((resolve) => server.listen(0, 'localhost', resolve));
+  t.after(() => closeTestServer(server));
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  const starts = [];
+  page.on('request', (req) => {
+    if (req.method() === 'POST' && new URL(req.url()).pathname === '/codex-runs') starts.push(req);
+  });
+
+  await page.goto('http://' + host);
+  const card = page.locator('[data-issue="1"]');
+  const detail = page.getByRole('region', { name: 'Issue details' });
+  const action = detail.getByRole('button', { name: 'Start with Codex' });
+  const feedback = detail.getByRole('status');
+  await card.press('Enter');
+  await action.click();
+  await expect(detail.getByText('Start Codex for example/demo#1?')).toBeVisible();
+  await expect(detail.getByLabel('Codex operator token')).toBeHidden();
+  assert.equal(starts.length, 0);
+  await detail.getByRole('button', { name: 'Confirm start' }).click();
+  await expect(feedback).toHaveText(/Codex started · Run /);
+  const runId = (await feedback.textContent()).split(' · Run ')[1];
+  assert.equal(processes.length, 1);
+  assert.equal(starts.length, 1);
+  assert.equal(starts[0].headers().authorization, undefined);
+  assert.equal(new URL(starts[0].url()).searchParams.get('roadmap'), roadmap);
+  assert.deepEqual(starts[0].postDataJSON(), { issue: 'https://github.com/example/demo/issues/1' });
+
+  await page.reload();
+  await expect(feedback).toHaveText('Codex is already running · Run ' + runId);
+  assert.equal(starts.length, 1);
+  assert.equal(processes.length, 1);
+
+  login = 'outsider@example.com';
+  const unavailable = page.waitForResponse((response) => new URL(response.url()).pathname === '/codex-runs');
+  await page.reload();
+  await expect(card).toBeVisible();
+  assert.deepEqual(await (await unavailable).json(), { available: false });
+  await expect(action).toBeHidden();
+  await expect(feedback).toBeHidden();
 });

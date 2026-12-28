@@ -2,8 +2,8 @@
 let operatorToken = '';
 const pendingStarts = new Map();
 
-async function requestRun(endpoint, method, body) {
-  const token = operatorToken;
+async function requestRun(endpoint, method, body, tailscale) {
+  const token = tailscale ? '' : operatorToken;
   const headers = {};
   if (token) headers.Authorization = 'Bearer ' + token;
   if (body) headers['Content-Type'] = 'application/json';
@@ -13,7 +13,7 @@ async function requestRun(endpoint, method, body) {
       signal: AbortSignal.timeout(method === 'POST' ? 65000 : 10000),
     });
     const data = await response.json();
-    if (response.status === 403 && operatorToken === token) operatorToken = '';
+    if (response.status === 403 && token && operatorToken === token) operatorToken = '';
     return { status: response.status, data };
   } catch {
     return { status: 503, data: { error: 'Could not reach the Codex launcher. Check the run before retrying.' } };
@@ -55,11 +55,12 @@ export function addCodexAction(details, element, issue, roadmap, position) {
   let poll;
   let revision = 0;
   let startedId;
+  let tailscale = false;
 
   function show(text = '', id) {
     status.textContent = text + (id ? ' · Run ' + id : '');
     status.hidden = !text;
-    field.hidden = Boolean(operatorToken);
+    field.hidden = tailscale || Boolean(operatorToken);
     position();
   }
 
@@ -99,9 +100,10 @@ export function addCodexAction(details, element, issue, roadmap, position) {
       if (result.status !== 200 && result.status !== 202) failure = result.data;
       if (!section.isConnected || attempt !== revision) return;
     }
-    const { status: code, data } = await requestRun(lookup, 'GET');
+    const { status: code, data } = await requestRun(lookup, 'GET', undefined, tailscale);
     if (!section.isConnected || attempt !== revision) return;
     if (code === 200) {
+      tailscale = data.authMode === 'tailscale';
       section.hidden = !data.available;
       const run = data.run;
       const active = run?.status === 'starting' || run?.status === 'running';
@@ -119,7 +121,8 @@ export function addCodexAction(details, element, issue, roadmap, position) {
     }
   }
 
-  function takeToken() {
+  function canRequest() {
+    if (tailscale) return true;
     const value = input.value.trim();
     if (/^[A-Za-z0-9._~-]{32,256}$/.test(value)) {
       operatorToken = value;
@@ -132,10 +135,10 @@ export function addCodexAction(details, element, issue, roadmap, position) {
   }
 
   start.addEventListener('click', () => {
-    field.hidden = Boolean(operatorToken);
+    field.hidden = tailscale || Boolean(operatorToken);
     form.hidden = false;
     start.hidden = true;
-    (operatorToken ? confirm : input).focus();
+    (field.hidden ? confirm : input).focus();
     position();
   });
   cancel.addEventListener('click', () => {
@@ -146,16 +149,16 @@ export function addCodexAction(details, element, issue, roadmap, position) {
     position();
   });
   check.addEventListener('click', () => {
-    if (takeToken()) inspect(true);
+    if (canRequest()) inspect(true);
   });
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
-    if (confirm.disabled || pendingStarts.has(issueKey) || !takeToken()) return;
+    if (confirm.disabled || pendingStarts.has(issueKey) || !canRequest()) return;
     clearTimeout(poll);
     const attempt = ++revision;
     confirm.disabled = check.disabled = cancel.disabled = true;
     show('Codex is starting…');
-    const waiting = requestRun(endpoint, 'POST', JSON.stringify({ issue }));
+    const waiting = requestRun(endpoint, 'POST', JSON.stringify({ issue }), tailscale);
     pendingStarts.set(issueKey, waiting);
     const { status: code, data } = await waiting;
     pendingStarts.delete(issueKey);
