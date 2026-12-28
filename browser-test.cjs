@@ -1098,10 +1098,34 @@ test('issue details authorize a Codex start and recover the exact run without re
   await confirm.click();
   await expect(feedback).toHaveText(/Could not start Codex.*· Run /);
   await expect(credential).toBeHidden();
+
+  // A busy launch writes no run record. Switching cards must not replace this
+  // attempt's error with the older failed run returned by the status endpoint.
+  const busyEntered = Promise.withResolvers();
+  const releaseBusy = Promise.withResolvers();
+  t.after(() => releaseBusy.resolve());
+  await page.route((url) => url.pathname === '/codex-runs' && !url.searchParams.has('issue'), async (route) => {
+    busyEntered.resolve();
+    await releaseBusy.promise;
+    await route.fulfill({ status: 503, json: { error: 'The Codex launcher is busy.' } });
+  }, { times: 1 });
+  await confirm.click();
+  await busyEntered.promise;
+  await openCard(1);
+  await expect(feedback).toHaveText(running);
+  await openCard(2);
+  await expect(feedback).toHaveText('Codex is starting…');
+  await expect(start).toBeDisabled();
+  releaseBusy.resolve();
+  await expect(feedback).toHaveText('The Codex launcher is busy.');
+  await expect(start).toBeEnabled();
+  assert.deepEqual(runs.map(({ number }) => number), [1, 2]);
+
+  await start.click();
   await confirm.click();
   await expect(feedback).toHaveText(/Codex started · Run /);
   assert.deepEqual(runs.map(({ number }) => number), [1, 2, 2]);
-  assert.deepEqual(requests.map(({ body }) => body.issue), [1, 2, 2].map((id) =>
+  assert.deepEqual(requests.map(({ body }) => body.issue), [1, 2, 2, 2].map((id) =>
     'https://github.com/example/demo/issues/' + id));
   assert.ok(requests.every(({ url, body }) => !url.includes(token) && !JSON.stringify(body).includes(token)));
   assert.doesNotMatch(JSON.stringify(await page.context().storageState()), /test-operator-/);

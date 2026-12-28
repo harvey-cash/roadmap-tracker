@@ -90,19 +90,28 @@ export function addCodexAction(details, element, issue, roadmap, position) {
     clearTimeout(poll);
     const attempt = ++revision;
     const waiting = pendingStarts.get(issueKey);
+    let failure;
     if (waiting) {
       section.hidden = false;
       start.disabled = confirm.disabled = true;
       show('Codex is starting…');
-      await waiting;
+      const result = await waiting;
+      if (result.status !== 200 && result.status !== 202) failure = result.data;
       if (!section.isConnected || attempt !== revision) return;
     }
     const { status: code, data } = await requestRun(lookup, 'GET');
     if (!section.isConnected || attempt !== revision) return;
     if (code === 200) {
       section.hidden = !data.available;
-      presentRun(data.run);
-      if (requested && data.available && !data.run) show('No Codex run for this issue.');
+      const run = data.run;
+      const active = run?.status === 'starting' || run?.status === 'running';
+      if (failure && !active && (!failure.id || failure.id !== run?.id)) {
+        start.disabled = confirm.disabled = false;
+        show(failure.error || 'Could not start Codex.', failure.id);
+      } else {
+        presentRun(run);
+        if (requested && data.available && !run) show('No Codex run for this issue.');
+      }
     } else {
       if (code === 403 && data.available) section.hidden = false;
       start.disabled = confirm.disabled = false;
