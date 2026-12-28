@@ -163,6 +163,7 @@ h1 { margin: 2px 0 0; color: var(--text); font-size: clamp(18px, 4vw, 22px); lin
 .state { margin-left: auto; font-weight: 500; }
 .reason:empty { display: none; }
 .reason, .blockers { color: var(--muted); }
+.blockers .warning { margin-right: 4px; vertical-align: text-bottom; }
 .issue-label {
   max-width: 100%;
   font-size: 11px;

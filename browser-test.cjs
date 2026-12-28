@@ -186,6 +186,86 @@ test('wave dividers follow the first incomplete wave and preserve card and conne
   assert.deepEqual(await starts(), ['1', '2']);
 });
 
+test('in-progress cards follow the current wave without rescheduling dependants', async (t) => {
+  const dir = await fs.mkdtemp(join(tmpdir(), 'roadmap-browser-current-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const first = makeIssue(1, [], { closed: true, status: 'done' });
+  const second = makeIssue(2, [1]);
+  const third = makeIssue(3, [2]);
+  const active = makeIssue(4, [3]);
+  const cycle = makeIssue(6, [7]);
+  const release = { repository: 'example/demo', tag: 'v1.0.0', publishedAt: '2026-01-01T00:00:00Z' };
+  const server = service({
+    roadmaps: ['https://github.com/example/demo/issues/285'],
+    cacheDir: dir,
+    refreshInterval: 1000,
+    read: async ({ number, path }) => ({
+      number, path, title: 'Fixture roadmap',
+      issues: [
+        first, second, third, active, makeIssue(5, [4]), cycle, makeIssue(7, [6]),
+        ...[8, 9, 10].map((id) => makeIssue(id, [1], { closed: true, status: 'done' })),
+      ],
+      external: [],
+      releaseAttributions: {
+        4: [{ repository: release.repository, number: 41, state: 'released', release }],
+      },
+    }),
+  });
+  await new Promise((resolve) => server.listen(0, 'localhost', resolve));
+  t.after(() => closeTestServer(server));
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.clock.install();
+  await page.goto('http://localhost:' + server.address().port);
+  const refresh = async () => {
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+    await page.clock.fastForward(60000);
+  };
+  const wave = (n) => page.locator(`[data-wave="${n}"]`);
+  const card = page.locator('[data-issue="4"]');
+  const alarm = card.getByRole('img', { name: 'In progress while blocked' });
+  await expect(wave(4).locator(card)).toBeVisible();
+  await expect(alarm).toHaveCount(0);
+
+  active.status = cycle.status = 'doing';
+  await refresh();
+  await expect(wave(2).locator(card)).toBeVisible();
+  await expect(page.locator('.head .count')).toContainText('Max 5 per wave + in-progress cards');
+  await expect(card).toHaveCount(1);
+  await expect(alarm).toBeVisible();
+  await expect(card).toHaveAccessibleName(/In progress while blocked.*Blocked by #3 · #2/);
+  await expect(wave(2).getByText('Dependency cycle')).toBeVisible();
+  await expect(wave(4).getByText('PR #41 · Released')).toBeVisible();
+  await expect(wave(5).locator('[data-issue="5"]')).toBeVisible();
+  const edge = page.locator('.links g[data-from="3"][data-to="4"] path').first();
+  await expect(edge).toHaveAttribute('d', /H.*V.*H/);
+  await card.click();
+  await expect(page.locator('#info').getByText('Wave 2')).toBeVisible();
+  await expect(page.locator('#info').getByRole('button', { name: 'Show #3 on board' })).toBeVisible();
+
+  Object.assign(second, { closed: true, status: 'done' });
+  await refresh();
+  await expect(wave(3).locator(card)).toBeVisible();
+  await expect(wave(2).getByText('Completed')).toHaveCount(1);
+  await expect(card.locator('.blockers')).toHaveText('Blocked by #3');
+  await expect(edge).toHaveAttribute('d', /H.*V.*H/);
+
+  third.status = 'done'; // Merged, still open, so wave 3 remains current.
+  await refresh();
+  await expect(card.getByText('After #3')).toBeVisible();
+  await expect(alarm).toHaveCount(0);
+  await expect(card).not.toHaveAccessibleName(/while blocked|Blocked by/);
+  await expect(wave(3).locator(card)).toBeVisible();
+
+  active.status = cycle.status = 'todo';
+  await refresh();
+  await expect(wave(4).locator(card)).toBeVisible();
+  await expect(wave('unscheduled').locator('[data-issue="6"]')).toBeVisible();
+  await expect(wave(5).locator('[data-issue="5"]')).toBeVisible();
+  await expect(page.locator('.node')).toHaveCount(10);
+});
+
 test('ready and in-progress cards reflect status changes after refresh', async (t) => {
   const dir = await fs.mkdtemp(join(tmpdir(), 'roadmap-browser-ready-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
