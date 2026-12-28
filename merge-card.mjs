@@ -1,6 +1,7 @@
 const mergePath = '/pull-request-merges';
 const changed = new Set([
   'stale_head', 'stale_base', 'not_ready', 'checks_not_green', 'merge_blocked', 'merge_outcome_unknown', 'unsupported_base',
+  'github_merge_forbidden',
 ]);
 
 async function requestMerge(path, target) {
@@ -29,6 +30,7 @@ export function createMergeActions(refresh) {
   const submit = document.getElementById('confirm-merge');
   const cancel = document.getElementById('cancel-merge');
   const status = document.getElementById('merge-status');
+  const merged = new Set();
   let selection;
   let busy = false;
 
@@ -64,6 +66,10 @@ export function createMergeActions(refresh) {
     busy = cancel.disabled = method.disabled = false;
     submit.textContent = 'Confirm merge';
     if (ok && ['merged', 'already_merged'].includes(data.status)) {
+      const identity = target.pullRequest.toLowerCase();
+      merged.add(identity);
+      for (const action of document.querySelectorAll('[data-merge-pull]'))
+        if (action.dataset.mergePull === identity) action.remove();
       dialog.close();
       status.hidden = false;
       status.textContent = label + (data.status === 'already_merged' ? ' was already merged.' : ' merged.');
@@ -71,7 +77,7 @@ export function createMergeActions(refresh) {
     } else {
       error.textContent = data.error || 'GitHub did not confirm the merge.';
       const needsRefresh = changed.has(data.code) || !data.code;
-      submit.disabled = needsRefresh || data.code === 'unauthorized';
+      submit.disabled = needsRefresh || ['unauthorized', 'github_session_rejected'].includes(data.code);
       if (submit.disabled) trigger.remove();
       if (needsRefresh) refresh();
       error.focus({ preventScroll: true });
@@ -84,9 +90,12 @@ export function createMergeActions(refresh) {
       if (!row.isConnected) return;
       if (pull.stage !== 'In review' || pull.ci !== 'SUCCESS' || !pull.head || !pull.base) continue;
       const pullRequest = new URL(pull.path, 'https://github.com').href;
+      const identity = pullRequest.toLowerCase();
+      if (merged.has(identity)) continue;
       const target = { roadmap, issue, pullRequest, head: pull.head, base: pull.base };
       const { ok, data } = await requestMerge(mergePath + '/preview', target);
       if (!row.isConnected) return;
+      if (merged.has(identity)) continue;
       if (!ok) {
         if (changed.has(data?.code)) {
           element('span', row, 'warning', data.error);
@@ -99,6 +108,7 @@ export function createMergeActions(refresh) {
       const label = new URL(pullRequest).pathname.slice(1).replace('/pull/', ' PR #');
       const button = element('button', row, 'close', 'Merge PR');
       button.type = 'button';
+      button.dataset.mergePull = identity;
       button.setAttribute('aria-label', 'Merge PR · ' + label);
       button.addEventListener('click', () => open(button, target, data.methods, label));
       position();

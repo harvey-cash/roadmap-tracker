@@ -1471,6 +1471,17 @@ test('server merge authorizes the exact registered roadmap issue and linked gree
   await rejects('stale_head', squash);
   outcome = 502;
   await rejects('merge_outcome_unknown', squash);
+  outcome = 401;
+  const [rejectedStatus, rejected] = await submit(squash);
+  assert.equal(rejectedStatus, 401);
+  assert.equal(rejected.code, 'github_session_rejected');
+  assert.match(rejected.error, /sign in again/);
+  outcome = 403;
+  const [forbiddenStatus, forbidden] = await submit(squash);
+  assert.equal(forbiddenStatus, 403);
+  assert.equal(forbidden.code, 'github_merge_forbidden');
+  assert.match(forbidden.error, /repository permissions and the target branch rules/);
+  assert.doesNotMatch(forbidden.error, /sign in/i);
   outcome = 200;
 
   pause = { entered: Promise.withResolvers(), release: Promise.withResolvers() };
@@ -1481,7 +1492,7 @@ test('server merge authorizes the exact registered roadmap issue and linked gree
       running.then(() => { throw Error('Merge returned before calling GitHub'); }),
     ]);
     await rejects('merge_in_progress');
-    assert.equal(mutations.length, 4);
+    assert.equal(mutations.length, 6);
   } finally {
     pause.release.resolve();
   }
@@ -1490,8 +1501,6 @@ test('server merge authorizes the exact registered roadmap issue and linked gree
   assert.deepEqual(await submit(), [200, { status: 'already_merged', ...success }]);
   assert.deepEqual(mutations, [
     { sha: mergeHead, merge_method: 'merge' },
-    { sha: mergeHead, merge_method: 'squash' },
-    { sha: mergeHead, merge_method: 'squash' },
-    { sha: mergeHead, merge_method: 'squash' },
+    ...Array.from({ length: 5 }, () => ({ sha: mergeHead, merge_method: 'squash' })),
   ]);
 });

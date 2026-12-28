@@ -287,6 +287,7 @@ function service({
     const result = await merge(req, targets, configured.has(targets.roadmap.url) ? undefined : canShare, preview);
     const changed = result[0] === 200 || [
       'stale_head', 'stale_base', 'not_ready', 'checks_not_green', 'merge_blocked', 'merge_outcome_unknown', 'unsupported_base',
+      'github_merge_forbidden',
     ].includes(result[1].code);
     if (!preview && changed) {
       const state = states.get(targets.roadmap.url);

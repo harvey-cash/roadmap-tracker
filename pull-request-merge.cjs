@@ -161,7 +161,10 @@ function createPullRequestMerger(auth, request = fetch) {
           body: JSON.stringify({ sha: head, merge_method: method }),
         });
         if (response.status === 409) return staleHead();
-        if (response.status === 401 || response.status === 403) return unauthorized();
+        if (response.status === 401)
+          return failure(401, 'github_session_rejected', 'GitHub rejected the current session. Sign out of GitHub in the tracker and sign in again.');
+        if (response.status === 403)
+          return failure(403, 'github_merge_forbidden', 'GitHub refused this merge. Check the account and GitHub App repository permissions and the target branch rules.');
         if (response.status === 404 || response.status === 405 || response.status === 422)
           return failure(409, 'merge_blocked', 'GitHub rejected the merge. Refresh the pull request and check its branch rules.');
         if (!response.ok) return unknownOutcome();

@@ -812,6 +812,8 @@ test('issue details confirm an exact green pull request and refresh after a merg
   const mutations = [];
   let head = firstHead;
   let closed = false;
+  const finishRefresh = Promise.withResolvers();
+  t.after(finishRefresh.resolve);
   const server = service({
     roadmaps: [roadmap],
     cacheDir: dir,
@@ -833,6 +835,7 @@ test('issue details confirm an exact green pull request and refresh after a merg
         number, path: '/example/demo/pull/' + number, head: number === 51 ? head : firstHead, base: 'main',
         stage: number === 52 ? 'Draft' : 'In review', ci: number === 53 ? 'PENDING' : 'SUCCESS',
       }));
+      if (closed) await finishRefresh.promise;
       const issue = closed ? makeIssue(10, [], { status: 'done', pull: pulls[1] }) :
         makeIssue(10, [], { status: 'pr', open: pulls, pull: pulls[0] });
       return { number, path, title: 'Fixture roadmap', issues: [issue], external: [] };
@@ -876,20 +879,24 @@ test('issue details confirm an exact green pull request and refresh after a merg
   const selected = page.getByRole('button', { name: /^Merge PR.*#51$/ });
   const dialog = page.getByRole('dialog', { name: 'Merge pull request' });
 
-  await page.goto(origin);
-  const denied = page.waitForResponse((response) => response.url().endsWith('/pull-request-merges/preview'));
-  await card.click();
+  const anonymous = await browser.newPage();
+  anonymous.setDefaultTimeout(10000);
+  await anonymous.goto(origin);
+  const denied = anonymous.waitForResponse((response) => response.url().endsWith('/pull-request-merges/preview'));
+  await anonymous.locator('[data-issue="10"]').click();
   assert.equal((await denied).status(), 403);
-  assert.equal(await actions.count(), 0);
+  assert.equal(await anonymous.getByRole('button', { name: /^Merge PR/ }).count(), 0);
   assert.deepEqual(previews, []);
+  await anonymous.close();
 
   await page.context().addCookies([{ name: 'fixture-auth', value: 'ok', url: origin }]);
+  await page.goto(origin);
   const checkedReview = page.waitForResponse((response) => {
     if (!response.url().endsWith('/pull-request-merges/preview')) return false;
     const { pullRequest } = response.request().postDataJSON();
     return pullRequest.endsWith('/54');
   });
-  await page.reload();
+  await card.click();
   assert.equal((await checkedReview).status(), 409);
   await expect(actions).toHaveCount(2);
   await expect(page.getByText('GitHub requires approval before merging.')).toBeVisible();
@@ -925,6 +932,10 @@ test('issue details confirm an exact green pull request and refresh after a merg
   await expect(dialog.getByText(newHead, { exact: true })).toBeVisible();
   await confirm.click();
   await expect(page.getByText('example/demo PR #51 merged.')).toBeVisible();
+  await expect(selected).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /^Merge PR.*#50$/ })).toBeVisible();
+  await expect(card).toHaveAttribute('data-s', 'pr');
+  finishRefresh.resolve();
   await expect(actions).toHaveCount(0);
   await expect(card).toHaveAttribute('data-s', 'done');
   assert.deepEqual(mutations, [{

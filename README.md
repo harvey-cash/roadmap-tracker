@@ -167,10 +167,12 @@ first method enabled for the repository in that order. GitHub applies
 additional branch restrictions to the selected method. A rejection or
 uncertain response does not trigger a new write with a different method.
 
-The endpoint verifies the link, readiness, and default target branch using
-live GitHub metadata. GitHub's [merge endpoint](https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request)
-enforces the expected head SHA and applies its current rules during the
-merge. A successful response includes `status` (`merged` or
+The tracker verifies the link, readiness, and default target branch immediately
+before sending the merge request. GitHub atomically enforces the expected head
+SHA and applies its current rules during the merge. Its API offers no target
+branch precondition. [GitHub merge API](https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request)
+
+A successful response includes `status` (`merged` or
 `already_merged`), `pullRequest`, `head`, and `mergeCommit`. A concurrent
 request for the same PR receives `merge_in_progress` and can retry after
 refreshing. Failures contain a stable `code` and a short `error`. Issue closure
