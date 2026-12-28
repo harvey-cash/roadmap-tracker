@@ -16,7 +16,7 @@ async function requestRun(endpoint, method, body) {
   }
 }
 
-export function addCodexAction(details, element, issue, roadmap, position) {
+export function addCodexAction(details, element, issue, roadmap, reportRun) {
   const endpoint = new URL('/codex-runs', details.ownerDocument.location.href);
   endpoint.searchParams.set('roadmap', roadmap);
   const lookup = new URL(endpoint);
@@ -30,6 +30,9 @@ export function addCodexAction(details, element, issue, roadmap, position) {
   const actions = element('div', section, 'facts');
   const start = element('button', actions, 'close', 'Start with Codex');
   start.type = 'button';
+  const inspectRun = element('button', actions, 'close', 'Check run');
+  inspectRun.hidden = true;
+  inspectRun.onclick = () => inspect(true);
   const form = element('form', section, 'codex-form');
   form.hidden = true;
   element('p', form, '', 'Start Codex for ' + target + '?');
@@ -53,12 +56,13 @@ export function addCodexAction(details, element, issue, roadmap, position) {
     const reference = chat ? ' · Desktop chat: ' + chat : '';
     status.textContent = text + (run?.id ? ' · Run ' + run.id : '') + reference;
     status.hidden = !text;
-    position();
   }
 
   function presentRun(run) {
+    reportRun(run);
     const active = activeStatuses.has(run?.status);
     start.disabled = confirm.disabled = active;
+    inspectRun.hidden = !active;
     const moveFocus = active && form.contains(details.ownerDocument.activeElement);
     if (active) {
       form.hidden = true;
@@ -98,10 +102,11 @@ export function addCodexAction(details, element, issue, roadmap, position) {
     if (!section.isConnected || attempt !== revision) return;
     if (code === 200) {
       section.hidden = !data.available;
-      const run = data.run;
+      const run = data.available ? data.run : null;
       const active = activeStatuses.has(run?.status);
       if (failure && !active && (!failure.id || failure.id !== run?.id)) {
         start.disabled = confirm.disabled = false;
+        reportRun(failure);
         show(failure.error || 'Could not start Codex.', failure);
       } else {
         presentRun(run);
@@ -109,6 +114,7 @@ export function addCodexAction(details, element, issue, roadmap, position) {
       }
     } else {
       start.disabled = confirm.disabled = false;
+      reportRun(null);
       if (!section.hidden) show(data.error || 'Codex is unavailable.');
     }
   }
@@ -117,13 +123,11 @@ export function addCodexAction(details, element, issue, roadmap, position) {
     form.hidden = false;
     start.hidden = true;
     confirm.focus();
-    position();
   });
   cancel.addEventListener('click', () => {
     form.hidden = true;
     start.hidden = false;
     start.focus();
-    position();
   });
   check.addEventListener('click', () => inspect(true));
   form.addEventListener('submit', async (event) => {
@@ -144,8 +148,8 @@ export function addCodexAction(details, element, issue, roadmap, position) {
       presentRun(data);
       form.hidden = true;
       start.hidden = false;
-      position();
     } else {
+      if (data.id) reportRun(data);
       show(data.error || 'Could not start Codex.', data);
     }
   });

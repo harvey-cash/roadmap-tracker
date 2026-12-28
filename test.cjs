@@ -1932,3 +1932,58 @@ test('server merge authorizes the exact registered roadmap issue and linked gree
     ...Array.from({ length: 5 }, () => ({ sha: mergeHead, merge_method: 'squash' })),
   ]);
 });
+
+test('attention follows transitive approvals, external prerequisites and closed or unscheduled work', async () => {
+  const { counts, attention } = await import('./attention.mjs');
+  const { schedule } = await import('./waves.mjs');
+  const external = [issue(9)];
+  const issues = [
+    issue(1, [9], { status: 'done', closed: true, reviewRequired: true }),
+    issue(2, [1], { reviewRequired: true }),
+    issue(3, [2]),
+    issue(4, [5], { reviewRequired: true }),
+    issue(5, [4]),
+    issue(6, [], { cancelled: true, reviewRequired: true }),
+  ];
+  const board = { issues, external };
+  assert.deepEqual(counts(board), { ready: 0, active: 0, needs: 0 });
+  const held = attention(schedule(issues, external).byId.get('2'));
+  assert.equal(held.label, 'Blocked');
+  assert.deepEqual(held.reasons, ['Human review']);
+  external[0].status = 'done';
+  assert.equal(counts(board).needs, 1);
+  issues[1].reviewRequired = false;
+  assert.deepEqual(counts(board), { ready: 1, active: 0, needs: 0 });
+});
+
+test('attention counts each issue once and separates authorized run outcomes from GitHub evidence', async () => {
+  const { attention, counts, reviewPull } = await import('./attention.mjs');
+  const pr = { path: '/example/demo/pull/7', head: 'abc', stage: 'In review', ci: 'PENDING' };
+  const card = issue(1, [], { waiting: [], status: 'pr', open: [pr] });
+  const finished = { status: 'completed', pullPath: pr.path, head: pr.head };
+  assert.equal(attention(card, finished).label, 'Checking');
+  pr.ci = 'FAILURE';
+  assert.equal(attention(card, finished).needs, true);
+  assert.equal(attention(card, { ...finished, head: 'old' }).needs, false);
+  assert.equal(attention(card, { ...finished, stale: true }).needs, false);
+  assert.equal(attention(card, { status: 'running' }).needs, false);
+  pr.ci = 'UNKNOWN';
+  assert.equal(attention(card).label, 'Checks unknown');
+  pr.ci = 'SUCCESS';
+  pr.stage = 'Draft';
+  assert.equal(attention(card).label, 'Draft');
+  card.open.push({ ...pr, stage: 'In review', path: '/example/demo/pull/8' });
+  assert.equal(reviewPull(card), card.open[1]);
+  card.reviewRequired = true;
+  assert.deepEqual(attention(card, { status: 'failed' }).reasons, ['Human review', 'Run failed', 'Checks passed']);
+  assert.deepEqual(counts({ issues: [card], external: [] }), { needs: 1, ready: 0, active: 0 });
+  card.closed = true;
+  assert.equal(attention(card, { status: 'failed' }).needs, false);
+  const task = issue(2, [], { waiting: [], ready: true });
+  assert.equal(attention(task, { status: 'awaiting-input' }).needs, true);
+  assert.equal(attention(task, { status: 'running' }).label, 'Active');
+  assert.equal(attention(task, { status: 'unconfirmed' }).ready, false);
+  assert.equal(attention(task, { status: 'completed' }).needs, false);
+  assert.equal(attention(task, { status: 'completed', outcome: 'no-pr' }).needs, true);
+  assert.equal(attention(task).label, 'Ready');
+});

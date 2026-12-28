@@ -20,12 +20,33 @@ const refreshMs = 59000;
 const files = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/tracker.css', ['tracker.css', 'text/css']],
+  ['/shell.css', ['shell.css', 'text/css']],
+  ['/tabs.mjs', ['tabs.mjs', 'text/javascript']],
+  ['/snapshots.mjs', ['snapshots.mjs', 'text/javascript']],
+  ['/attention.mjs', ['attention.mjs', 'text/javascript']],
+  ['/dependencies.mjs', ['dependencies.mjs', 'text/javascript']],
+  ['/sheet.mjs', ['sheet.mjs', 'text/javascript']],
   ['/tracker.mjs', ['tracker.mjs', 'text/javascript']],
   ['/merge-card.mjs', ['merge-card.mjs', 'text/javascript']],
   ['/codex-card.mjs', ['codex-card.mjs', 'text/javascript']],
   ['/waves.mjs', ['waves.mjs', 'text/javascript']],
   ['/settings.mjs', ['settings.mjs', 'text/javascript']],
 ]);
+
+// Capture at startup so a later checkout cannot change the reported build.
+function runningBuild() {
+  if (process.env.TRACKER_BUILD_SHA) return process.env.TRACKER_BUILD_SHA;
+  try {
+    if (require('node:fs').existsSync(join(__dirname, '.git')))
+      return require('node:child_process').execFileSync('git', ['rev-parse', '--verify', 'HEAD'], {
+        cwd: __dirname, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 2000,
+      }).trim();
+  } catch {
+    // Archives and minimal deployments can run without Git.
+  }
+}
+
+const build = runningBuild();
 
 function version(body) {
   return createHash('sha256').update(body).digest('hex');
@@ -86,6 +107,7 @@ async function readJson(req) {
 
 function service({
   roadmaps,
+  buildSha = build,
   host,
   githubAuth,
   mergePullRequests = false,
@@ -524,6 +546,7 @@ function service({
       }
       if (url.pathname === '/roadmaps') {
         res.setHeader('Content-Type', 'application/json');
+        if (/^[a-f0-9]{7,40}$/i.test(buildSha)) res.setHeader('X-Tracker-Build', buildSha.slice(0, 7));
         return res.end(JSON.stringify([...registry.keys()]));
       }
       if (url.pathname === '/repository-issues') {
@@ -536,6 +559,11 @@ function service({
       const number = selected?.url;
       if (['/', '/snapshot', '/settings'].includes(url.pathname) &&
           (values.length > 1 || !registry.has(number))) {
+        if (url.pathname === '/' && req.headers.accept?.includes('text/html')) {
+          res.writeHead(404, { 'Content-Type': 'text/html; charset=utf-8' });
+          return res.end('<!doctype html><title>Roadmap unavailable</title><link rel="stylesheet" href="/tracker.css">' +
+            '<h1>Roadmap unavailable</h1><p>This roadmap is not configured.</p><a href="/">Open workspace</a>');
+        }
         res.writeHead(404, { 'Content-Type': 'application/json' });
         const key = url.pathname === '/settings' ? 'error' : 'warning';
         return res.end(JSON.stringify({ [key]: 'This roadmap is not configured' }));
@@ -565,7 +593,9 @@ function service({
         res.writeHead(503);
         return res.end(JSON.stringify({ warning: 'Tracker busy · retrying' }));
       }
-      if (!state.pending && Date.now() >= state.next && active < refreshLimit) {
+      // Reserve a slot for foreground traffic even with several browser windows.
+      const limit = url.searchParams.has('background') ? refreshLimit - 1 : refreshLimit;
+      if (!state.pending && Date.now() >= state.next && active < limit) {
         active++;
         state.loaded ??= load(number, state);
         state.pending = state.loaded
