@@ -234,6 +234,13 @@ not on the service's PATH. The launcher runs `codex exec --approve-for-me`
 so Codex uses workspace-write and reviews requests that need broader access.
 The configured account and project must allow the tools Orchestrate needs.
 
+On the board, open a visible, open issue from a configured repository and
+choose **Start with Codex**. Confirm the issue shown and enter the Codex
+operator token. Use **Check run** to resume viewing the status of a launch
+without starting another run. The tracker keeps the token only in the
+current page's memory, so a full page reload requires it again. GitHub
+sign-in does not authorize Codex launches.
+
 Send a same-origin request with the operator token in an Authorization
 header:
 

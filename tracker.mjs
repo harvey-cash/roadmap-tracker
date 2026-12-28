@@ -1,6 +1,7 @@
 /* global document, location, history, scrollY, scrollTo, innerHeight, window, ResizeObserver, getComputedStyle */
 import { isWaveComplete, schedule } from './waves.mjs';
 import { maxIssuesPerWave } from './settings.mjs';
+import { addCodexAction } from './codex-card.mjs';
 
 const roadmap = new URL(location.href).searchParams.get('roadmap');
 const storageKey = 'roadmap-tracker:' + roadmap;
@@ -404,6 +405,8 @@ function render(snapshot, waveLimit) {
         element('span', row, '', pull.stage + ' · CI ' + pull.ci);
       }
       if (issue.labels.length) element('p', info, '', 'Labels · ' + issue.labels.join(', '));
+      if (!issue.closed && !issue.cancelled)
+        addCodexAction(info, element, issueLink.href, 'https://github.com' + snapshot.path, position);
       element('div', info, 'sep');
       const waiting = blockers(issue);
       if (waiting.length) refs('Blocked by', waiting, '');

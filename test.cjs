@@ -73,6 +73,9 @@ test('Codex starts require authorized issue identity and converge on one active 
   const unblock = Promise.withResolvers();
   const options = {
     cacheDir: dir,
+    read: async (roadmap) => snapshot(roadmap, roadmap.number === 285 && roadmap.repository === 'example/demo'
+      ? [rawIssue(11), { ...rawIssue(14), closed: true }]
+      : []),
     codex: {
       token, executable: process.execPath,
       repositories: { 'example/demo': { checkout: dir, base: 'main' } },
@@ -130,6 +133,21 @@ test('Codex starts require authorized issue identity and converge on one active 
   });
   const status = (id) => fetch(origin + '/codex-runs/' + id, { headers });
   const issue = 'https://github.com/example/demo/issues/11';
+  const boardStatus = (url, authHeaders, number = 285) => fetch(
+    origin + '/codex-runs' + query(number) + '&issue=' + encodeURIComponent(url),
+    { headers: authHeaders },
+  );
+  const boardSubmit = (url) => fetch(origin + '/codex-runs' + query(285), {
+    method: 'POST', headers, body: JSON.stringify({ issue: url }),
+  });
+  await waitForSnapshot(origin, 285, (data) => Boolean(data.roadmap));
+  assert.deepEqual(await (await boardStatus(issue)).json(), { available: true });
+  assert.deepEqual(await (await boardStatus(issue, headers)).json(), { available: true, run: null });
+  assert.deepEqual(await (await boardStatus(issue, headers, 282)).json(), { available: false });
+  assert.equal((await boardStatus(issue, { Authorization: 'Bearer ' + 'a'.repeat(32) })).status, 403);
+  assert.equal((await boardStatus(issue, { 'Sec-Fetch-Site': 'cross-site' })).status, 403);
+  assert.deepEqual(await (await boardStatus(issue.replace(/11$/, '14'), headers)).json(), { available: false });
+  assert.equal((await boardSubmit(issue.replace(/11$/, '99'))).status, 404);
   assert.equal((await submit(issue, { Authorization: '' })).status, 403);
   assert.equal((await submit(issue, { Origin: 'https://example.net' })).status, 403);
   assert.equal((await submit(issue, { 'Sec-Fetch-Site': 'cross-site' })).status, 403);
@@ -138,13 +156,19 @@ test('Codex starts require authorized issue identity and converge on one active 
   assert.equal(lookupCount, 0);
   assert.deepEqual(commands, []);
 
-  const firstRequest = submit(issue);
-  await entered.promise;
-  const duplicate = await submit('https://github.com/EXAMPLE/DEMO/issues/11/');
-  assert.equal(duplicate.status, 200);
-  const starting = await duplicate.json();
-  assert.equal(starting.status, 'starting');
-  unblock.resolve();
+  const firstRequest = boardSubmit(issue);
+  let starting;
+  try {
+    await Promise.race([entered.promise, firstRequest.then(() => assert.fail('Start did not enter the launcher'))]);
+    const duplicate = await submit('https://github.com/EXAMPLE/DEMO/issues/11/');
+    assert.equal(duplicate.status, 200);
+    starting = await duplicate.json();
+    assert.equal(starting.status, 'starting');
+    assert.deepEqual(await (await boardStatus(issue)).json(), { available: true });
+    assert.deepEqual(await (await boardStatus(issue, headers)).json(), { available: true, run: starting });
+  } finally {
+    unblock.resolve();
+  }
   const first = await firstRequest;
   assert.equal(first.status, 202);
   const running = await first.json();
@@ -163,6 +187,8 @@ test('Codex starts require authorized issue identity and converge on one active 
   assert.equal((await fetch(origin + '/codex-runs/' + running.id)).status, 403);
   children[0].emit('close', 0);
   assert.equal((await (await status(running.id)).json()).status, 'completed');
+  assert.deepEqual(await (await boardStatus(issue, headers)).json(),
+    { available: true, run: { ...running, status: 'completed' } });
 
   const issueUrl = (number) => issue.replace(/11$/, String(number));
   assert.equal((await submit(issueUrl(12))).status, 404);
