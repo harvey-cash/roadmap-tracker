@@ -840,3 +840,99 @@ test('cards show full GitHub label names and refresh them without losing issue d
   assert.deepEqual(await chips.allTextContents(), labels);
   assert.equal(await detail.getByText('Labels · enhancement, custom: verified').isVisible(), true);
 });
+
+test('release dividers split wave history without duplicating cards or moving dependencies', async (t) => {
+  const dir = await fs.mkdtemp(join(tmpdir(), 'roadmap-browser-release-waves-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const first = { repository: 'example/demo', tag: 'v1.0.0', publishedAt: '2026-01-01T00:00:00Z' };
+  const second = { repository: 'example/other', tag: 'v1.1.0-rc.1', publishedAt: '2026-01-02T00:00:00Z' };
+  const later = { repository: 'example/demo', tag: 'v1.2.0', publishedAt: '2026-01-03T00:00:00Z' };
+  const fact = (number, state, release) => ({
+    repository: release?.repository ?? 'example/demo', number, state, release,
+  });
+  let releaseAttributions = {
+    1: [fact(12, 'released', second), fact(11, 'released', first)],
+    2: [fact(21, 'released', first), fact(22, 'unreleased'), fact(23, 'unknown'), fact(24, 'unmerged')],
+    4: [fact(41, 'released', second)],
+    5: [fact(51, 'released', first)],
+  };
+  const server = service({
+    roadmaps: ['https://github.com/example/demo/issues/285'],
+    cacheDir: dir,
+    refreshInterval: 1000,
+    read: async ({ number, path }) => ({
+      number, path, title: 'Fixture roadmap',
+      issues: [
+        makeIssue(1, [], { closed: true, status: 'done' }),
+        makeIssue(2, [], { status: 'done' }),
+        makeIssue(3, [], { closed: true, status: 'done' }),
+        makeIssue(4, [], { closed: true, status: 'done' }),
+        makeIssue(5, [], { status: 'done' }),
+        makeIssue(6, [1, 2, 4]),
+        makeIssue(7, [6]),
+      ],
+      external: [], releaseAttributions,
+    }),
+  });
+  await new Promise((resolve) => server.listen(0, 'localhost', resolve));
+  t.after(() => closeTestServer(server));
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1280, height: 850 } });
+  page.setDefaultTimeout(10000);
+  await page.clock.install();
+  await page.goto('http://localhost:' + server.address().port);
+
+  const wave = page.locator('[data-wave="1"]');
+  const dividers = wave.locator('.release-divider');
+  const group = (index) => wave.locator('.track').nth(index);
+  const ids = (track) => track.locator('.node').evaluateAll((nodes) => nodes.map((node) => node.dataset.issue));
+  const card = wave.getByRole('button', { name: /^#2\b/ });
+  await expect(dividers).toHaveText([
+    'Release v1.0.0 · example/demo', 'Release v1.1.0-rc.1 · example/other', 'Remaining work',
+  ]);
+  assert.equal(await page.getByText('3 waves · 7 issues · Max 5 per wave').count(), 1);
+  assert.deepEqual(await page.locator('.wave-divider').allTextContents(), ['Current wave', 'Future waves']);
+  assert.equal(await wave.getByRole('heading', { name: 'Wave 01', exact: true }).count(), 1);
+  assert.equal(await wave.getByRole('link', { name: 'Release v1.0.0 · example/demo' }).getAttribute('href'),
+    'https://github.com/example/demo/releases/tag/v1.0.0');
+  assert.deepEqual(await ids(group(0)), []);
+  assert.deepEqual(await ids(group(1)), ['1', '4']);
+  assert.deepEqual(await ids(group(2)), ['2', '3', '5']);
+  await expect(group(0).getByRole('link', { name: 'PR #21 · Released' })).toHaveAttribute('href', 'https://github.com/example/demo/pull/21');
+  await expect(group(0).getByRole('link', { name: 'PR #51 · Released' })).toBeVisible();
+  await expect(card).toHaveAccessibleName(/PR #22 · Merged · unreleased.*PR #23 · Release unknown.*PR #24 · Not merged/);
+  assert.equal(await page.locator('.node').count(), 7);
+  const wires = page.locator('.links g[data-from][data-to]');
+  assert.deepEqual((await wires.evaluateAll((nodes) => nodes.map((node) => node.dataset.from + '>' + node.dataset.to))).sort(),
+    ['1>6', '2>6', '4>6', '6>7']);
+  const routed = await page.locator('.links g[data-from="1"][data-to="6"] > path').first().getAttribute('d');
+  assert.equal(routed.match(/H/g).length, 2);
+
+  await page.setViewportSize({ width: 375, height: 812 });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
+  await card.focus();
+  await page.keyboard.press('Enter');
+  const detail = page.getByRole('region', { name: 'Issue details' });
+  await expect(detail.getByText('Released in v1.0.0', { exact: true })).toBeVisible();
+  await expect(detail.getByText('Release unknown', { exact: true })).toBeVisible();
+  await expect(detail.getByText('Not merged', { exact: true })).toBeVisible();
+
+  releaseAttributions = { ...releaseAttributions, 2: [
+    fact(21, 'released', first), fact(22, 'released', later), fact(23, 'unknown'), fact(24, 'unmerged'),
+  ] };
+  await new Promise((resolve) => setTimeout(resolve, 1100));
+  await page.clock.fastForward(60000);
+  await expect(wave.getByRole('link', { name: 'Release v1.2.0 · example/demo' })).toBeVisible();
+  await expect(detail.getByText('Released in v1.2.0', { exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(card).toBeFocused();
+  assert.equal(await wave.locator('.node').count(), 5);
+
+  releaseAttributions = {};
+  await new Promise((resolve) => setTimeout(resolve, 1100));
+  await page.clock.fastForward(60000);
+  await expect(dividers).toHaveCount(0);
+  assert.equal(await wave.locator('.track').count(), 1);
+  assert.deepEqual(await ids(group(0)), ['1', '2', '3', '4', '5']);
+});

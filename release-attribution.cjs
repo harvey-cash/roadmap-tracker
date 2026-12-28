@@ -169,14 +169,16 @@ function createReleaseAttribution() {
           const base = repositoryName(pull.baseRepository);
           const oid = pull.mergeCommit?.oid;
           let status = { state: pull.state === 'MERGED' ? 'unknown' : 'unmerged' };
+          let evidence;
           if (pull.state === 'MERGED' && base && commitOid.test(oid) &&
               (!canShare || canShare(pull.baseRepository))) {
+            evidence = { baseRepository: base, mergeOid: oid };
             if (!perRefreshCatalog.has(base))
               perRefreshCatalog.set(base, await getCatalog(base, get, canShare));
             const catalog = perRefreshCatalog.get(base);
             if (catalog) status = await findRelease(base, catalog.releases, oid, get, canShare);
           }
-          entry = { repository, number: pull.number, ...status };
+          entry = { repository, number: pull.number, ...evidence, ...status };
           perRefreshPull.set(key, entry);
         }
         result[id].push(entry);
@@ -186,4 +188,20 @@ function createReleaseAttribution() {
   };
 }
 
-module.exports = { createReleaseAttribution };
+function retainReleasedAttributions(current, previous) {
+  if (!current || !previous) return current;
+  const key = ({ repository, number }) => repository + '#' + number;
+  return Object.fromEntries(Object.entries(current).map(([id, changes]) => {
+    const known = Array.isArray(previous[id]) ? previous[id] : [];
+    const shipped = new Map(known.filter((change) => change?.state === 'released').map((change) => [key(change), change]));
+    return [id, changes.map((change) => {
+      if (change.state !== 'unknown' || !commitOid.test(change.mergeOid)) return change;
+      const saved = shipped.get(key(change));
+      // New evidence only has a merge OID for a currently visible, linked, merged PR.
+      if (saved?.mergeOid !== change.mergeOid || saved.release?.repository !== change.baseRepository) return change;
+      return { ...change, state: 'released', release: saved.release };
+    })];
+  }));
+}
+
+module.exports = { createReleaseAttribution, retainReleasedAttributions };
