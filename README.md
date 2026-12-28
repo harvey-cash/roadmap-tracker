@@ -91,14 +91,16 @@ On a Linux host with systemd, use the [example user service](deploy/roadmap-trac
 ### Optional GitHub operator sign-in
 
 The tracker can verify a signed-in GitHub operator's authorization for a
-repository. This does not enable a merge action. Board reads continue to use
-the existing GitHub CLI identity.
+repository. Merges require the separate opt-in described below. Board reads
+continue to use the existing GitHub CLI identity.
 
 1. Register a [GitHub App](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app)
    with the callback `https://TRACKER-HOST/github-auth/callback`. Enable
    expiring user access tokens. Give it repository **Contents: Read and write**
-   for eventual merges and install it on only the selected repositories.
-   This authorization check uses the default Metadata read permission.
+   and install it on only the selected repositories. The authorization check
+   uses the default Metadata read permission. To enable the merge endpoint,
+   also grant read access to **Issues**, **Pull requests**, **Checks**, and
+   **Commit statuses** so it can verify the latest issue, PR, and check data.
 2. Set these variables in the tracker's server environment. Match the host
    and any non-default port in `TRACKER_HOST` to the HTTPS origin.
 
@@ -116,12 +118,48 @@ the existing GitHub CLI identity.
    the user is allowlisted, the app installation can write contents, and the
    user has push permission in that repository. A GitHub account with access
    to the board can still have read-only authorization. GitHub branch rules
-   will apply to any future merge.
+   apply to every merge.
 
 Sessions store the user token in server memory and end at sign-out, token
 expiration, or a tracker restart. The tracker requests a new login after
 GitHub rejects a revoked token. Leave the four variables unset to keep
 operator sign-in disabled.
+
+### Optional server endpoint for merging pull requests
+
+With GitHub operator sign-in configured, set `TRACKER_GITHUB_MERGE_ENABLED=1`
+to enable the merge endpoint. It uses the signed-in user's GitHub App
+session and applies repository rules through GitHub's regular single-PR
+merge API. It supports direct merges into the repository's default branch.
+
+A same-origin `POST /pull-request-merges` request uses `application/json` and
+the operator's session cookie. Send the registered roadmap issue URL, the
+selected native sub-issue URL, the exact closing PR URL, and the expected
+PR head SHA from the board snapshot. Optionally include `mergeMethod`:
+
+```json
+{
+  "roadmap": "https://github.com/OWNER/REPO/issues/1",
+  "issue": "https://github.com/OWNER/REPO/issues/12",
+  "pullRequest": "https://github.com/OWNER/REPO/pull/34",
+  "head": "0123456789abcdef0123456789abcdef01234567",
+  "mergeMethod": "squash"
+}
+```
+
+Choose `merge`, `squash`, or `rebase`. If omitted, the server selects the
+first method enabled for the repository in that order. GitHub applies
+additional branch restrictions to the selected method. A rejection or
+uncertain response does not trigger a new write with a different method.
+
+The endpoint verifies the link, readiness, and default target branch using
+live GitHub metadata. GitHub's [merge endpoint](https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request)
+enforces the expected head SHA and applies its current rules during the
+merge. A successful response includes `status` (`merged` or
+`already_merged`), `pullRequest`, `head`, and `mergeCommit`. A concurrent
+request for the same PR receives `merge_in_progress` and can retry after
+refreshing. Failures contain a stable `code` and a short `error`. Issue closure
+follows GitHub's normal closing-reference behavior.
 
 ## Contribute
 
