@@ -32,8 +32,10 @@ function parseMergeRequest(body) {
       typeof body.pullRequest !== 'string' || typeof body.head !== 'string' || !oid.test(body.head))
     return null;
   const hasMethod = Object.hasOwn(body, 'mergeMethod');
-  if (Object.keys(body).length !== (hasMethod ? 5 : 4) ||
-      (hasMethod && !mergeMethods.has(body.mergeMethod)))
+  const hasBase = Object.hasOwn(body, 'base');
+  if (Object.keys(body).length !== 4 + Number(hasMethod) + Number(hasBase) ||
+      (hasMethod && !mergeMethods.has(body.mergeMethod)) ||
+      (hasBase && (typeof body.base !== 'string' || !body.base || body.base.length > 255)))
     return null;
   const roadmap = parseIssueUrl(body.roadmap);
   const issue = parseIssueUrl(body.issue);
@@ -44,7 +46,7 @@ function parseMergeRequest(body) {
   return {
     roadmap, issue,
     pull: { ...pull, number, url: pull.url + '/pull/' + number },
-    head: body.head.toLowerCase(), mergeMethod: body.mergeMethod,
+    head: body.head.toLowerCase(), base: body.base, mergeMethod: body.mergeMethod,
   };
 }
 
@@ -96,17 +98,19 @@ async function inspect(request, headers, { roadmap, issue, pull }, canShare, sig
 
 function createPullRequestMerger(auth, request = fetch) {
   const active = new Set();
+  let checking = 0;
 
-  return async (req, targets, canShare = () => true) => {
-    const { pull, head, mergeMethod } = targets;
+  return async (req, targets, canShare = () => true, preview = false) => {
+    const { pull, head, base, mergeMethod } = targets;
     const authorization = await auth.authorizeMerge(req, pull.repository);
     if (!authorization) return unauthorized();
     if (active.has(pull.url))
       return failure(409, 'merge_in_progress', 'A merge for this pull request is already in progress.');
-    if (active.size >= 4)
+    if (preview ? checking >= 4 : active.size >= 4)
       return failure(503, 'merge_busy', 'The tracker is busy processing merges. Try again.');
 
-    active.add(pull.url);
+    if (preview) checking++;
+    else active.add(pull.url);
     try {
       const headers = {
         Accept: 'application/vnd.github+json',
@@ -122,11 +126,13 @@ function createPullRequestMerger(auth, request = fetch) {
       const { repository, candidate } = result;
       if (!repository.defaultBranchRef?.name || candidate.baseRefName !== repository.defaultBranchRef.name)
         return failure(409, 'unsupported_base', 'Only pull requests targeting the repository’s default branch can be merged here.');
+      if (base && candidate.baseRefName !== base)
+        return failure(409, 'stale_base', 'The target branch has changed. Refresh the board before trying again.');
       if (candidate.headRefOid !== head) return staleHead();
       const complete = (status, mergeCommit) => [
         200, { status, pullRequest: pull.url, head, mergeCommit },
       ];
-      if (candidate.state === 'MERGED' && oid.test(candidate.mergeCommit?.oid ?? ''))
+      if (!preview && candidate.state === 'MERGED' && oid.test(candidate.mergeCommit?.oid ?? ''))
         return complete('already_merged', candidate.mergeCommit.oid);
       if (candidate.state !== 'OPEN' || candidate.isDraft !== false)
         return failure(409, 'not_ready', 'The pull request must be open and ready for review.');
@@ -136,12 +142,18 @@ function createPullRequestMerger(auth, request = fetch) {
       if (rollup?.state !== 'SUCCESS' || rollup.commit?.oid !== head ||
           !Number.isInteger(checks) || checks < 1)
         return failure(409, 'checks_not_green', 'The current pull request head needs passing checks.');
+      if (candidate.reviewDecision === 'REVIEW_REQUIRED')
+        return failure(409, 'merge_blocked', 'GitHub requires approval before merging.');
+      if (candidate.reviewDecision === 'CHANGES_REQUESTED')
+        return failure(409, 'merge_blocked', 'GitHub reports requested changes that must be resolved before merging.');
       if (candidate.mergeable !== 'MERGEABLE' || candidate.mergeStateStatus !== 'CLEAN' ||
           ![null, 'APPROVED'].includes(candidate.reviewDecision))
-        return failure(409, 'merge_blocked', 'GitHub reports that merge requirements are unmet.');
-      const method = mergeMethod ?? [...mergeMethods.keys()].find((name) => repository[mergeMethods.get(name)] === true);
-      if (!method || repository[mergeMethods.get(method)] !== true)
+        return failure(409, 'merge_blocked', 'GitHub reports that merge requirements are unmet. Check the pull request and branch rules.');
+      const methods = [...mergeMethods.keys()].filter((name) => repository[mergeMethods.get(name)] === true);
+      const method = mergeMethod ?? methods[0];
+      if (!methods.includes(method))
         return failure(409, 'merge_blocked', 'The requested merge method is unavailable in this repository.');
+      if (preview) return [200, { pullRequest: pull.url, head, base: candidate.baseRefName, methods }];
 
       try {
         const response = await request(api + '/repos/' + pull.repository + '/pulls/' + pull.number + '/merge', {
@@ -149,7 +161,10 @@ function createPullRequestMerger(auth, request = fetch) {
           body: JSON.stringify({ sha: head, merge_method: method }),
         });
         if (response.status === 409) return staleHead();
-        if (response.status === 401 || response.status === 403) return unauthorized();
+        if (response.status === 401)
+          return failure(401, 'github_session_rejected', 'GitHub rejected the current session. Sign out of GitHub in the tracker and sign in again.');
+        if (response.status === 403)
+          return failure(403, 'github_merge_forbidden', 'GitHub refused this merge. Check the account and GitHub App repository permissions and the target branch rules.');
         if (response.status === 404 || response.status === 405 || response.status === 422)
           return failure(409, 'merge_blocked', 'GitHub rejected the merge. Refresh the pull request and check its branch rules.');
         if (!response.ok) return unknownOutcome();
@@ -161,7 +176,8 @@ function createPullRequestMerger(auth, request = fetch) {
         return unknownOutcome();
       }
     } finally {
-      active.delete(pull.url);
+      if (preview) checking--;
+      else active.delete(pull.url);
     }
   };
 }

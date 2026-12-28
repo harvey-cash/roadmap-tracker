@@ -20,6 +20,7 @@ const files = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/tracker.css', ['tracker.css', 'text/css']],
   ['/tracker.mjs', ['tracker.mjs', 'text/javascript']],
+  ['/merge-card.mjs', ['merge-card.mjs', 'text/javascript']],
   ['/codex-card.mjs', ['codex-card.mjs', 'text/javascript']],
   ['/waves.mjs', ['waves.mjs', 'text/javascript']],
   ['/settings.mjs', ['settings.mjs', 'text/javascript']],
@@ -270,7 +271,7 @@ function service({
     return launcher.start(issue, canShareRequestedRepository);
   }
 
-  async function mergeResponse(req) {
+  async function mergeResponse(req, preview) {
     if (!merge) return [404, { code: 'disabled', error: 'Pull request merging is disabled.' }];
     if (req.method !== 'POST') return [405, { code: 'method_not_allowed', error: 'Send a POST request.' }];
     if (!sameOrigin(req)) return [403, { code: 'unauthorized', error: 'Submit merges from the tracker origin.' }];
@@ -283,10 +284,18 @@ function service({
       return [400, { code: 'invalid_request', error: 'Send a roadmap URL, issue URL, pull request URL, and expected head SHA.' }];
     if (!registry.has(targets.roadmap.url))
       return [404, { code: 'not_linked', error: 'This roadmap is not configured.' }];
-    const result = await merge(req, targets, configured.has(targets.roadmap.url) ? undefined : canShare);
-    if (result[0] === 200) {
+    const result = await merge(req, targets, configured.has(targets.roadmap.url) ? undefined : canShare, preview);
+    const changed = result[0] === 200 || [
+      'stale_head', 'stale_base', 'not_ready', 'checks_not_green', 'merge_blocked', 'merge_outcome_unknown', 'unsupported_base',
+      'github_merge_forbidden',
+    ].includes(result[1].code);
+    if (!preview && changed) {
       const state = states.get(targets.roadmap.url);
-      if (state) state.next = 0;
+      if (state) {
+        state.next = 0;
+        // A read already underway may still describe the board before the merge.
+        if (state.pending) state.refreshAgain = true;
+      }
     }
     return result;
   }
@@ -463,8 +472,9 @@ function service({
         res.writeHead(404);
         return res.end();
       }
-      if (url.pathname === '/pull-request-merges') {
-        const [status, body] = await mergeResponse(req);
+      const mergePreview = url.pathname === '/pull-request-merges/preview';
+      if (url.pathname === '/pull-request-merges' || mergePreview) {
+        const [status, body] = await mergeResponse(req, mergePreview);
         res.writeHead(status, { 'Content-Type': 'application/json' });
         return res.end(JSON.stringify(body));
       }
@@ -531,7 +541,8 @@ function service({
         state.pending = state.loaded
           .then(() => refresh(number, state))
           .finally(() => {
-            state.next = Date.now() + refreshInterval;
+            state.next = state.refreshAgain ? 0 : Date.now() + refreshInterval;
+            state.refreshAgain = false;
             state.pending = null;
             active--;
           });

@@ -2,11 +2,13 @@
 import { isWaveComplete, schedule } from './waves.mjs';
 import { maxIssuesPerWave } from './settings.mjs';
 import { addCodexAction } from './codex-card.mjs';
+import { createMergeActions } from './merge-card.mjs';
 
 const roadmap = new URL(location.href).searchParams.get('roadmap');
 const storageKey = 'roadmap-tracker:' + roadmap;
 const content = document.getElementById('content');
 const sync = document.getElementById('sync');
+const addMergeActions = createMergeActions(update);
 const labels = {
   todo: 'Not started',
   doing: 'In progress',
@@ -488,11 +490,13 @@ function render(snapshot, waveLimit) {
       if (issue.reviewRequired) element('p', info, '', 'Human approval is outstanding.');
       if (issue.cancelled || !issue.wave)
         element('p', info, 'warning', issueStateText(issue));
-      for (const pull of issue.open) {
+      const pullRows = issue.open.map((pull) => {
         const row = element('div', info, 'facts');
         link(row, 'PR #' + pull.number, pull.path);
         element('span', row, '', pull.stage + ' · CI ' + pull.ci);
-      }
+        return { row, pull };
+      });
+      addMergeActions(pullRows, 'https://github.com' + snapshot.path, issueLink.href, element, position);
       const changes = snapshot.releaseAttributions?.[issue.id] ?? [];
       if (changes.length) {
         element('h4', info, 'release-detail', 'Release status');
@@ -531,7 +535,7 @@ function render(snapshot, waveLimit) {
   document.addEventListener(
     'click',
     (event) => {
-      if (selected && !info.contains(event.target) && !event.target.closest('.node'))
+      if (selected && !info.contains(event.target) && !event.target.closest('.node, #merge-dialog'))
         choose(null, true);
     },
     { signal: outsideClickController.signal },
@@ -632,6 +636,9 @@ let lastSync;
 let snapshot;
 let waveLimit = maxIssuesPerWave.initial;
 let settingsWrites = 0;
+let updateTimer;
+let updating = false;
+let updateQueued = false;
 
 function boardEndpoint(path) {
   const endpoint = new URL(path, location.href);
@@ -640,6 +647,12 @@ function boardEndpoint(path) {
 }
 
 async function update() {
+  if (updating) {
+    updateQueued = true;
+    return;
+  }
+  clearTimeout(updateTimer);
+  updating = true;
   let retry = 60000;
   try {
     const endpoint = boardEndpoint('/snapshot');
@@ -672,7 +685,9 @@ async function update() {
       'Tracker unavailable · retrying' +
       (lastSync ? ' · Saved snapshot · ' + new Date(lastSync).toLocaleString() : '');
   }
-  setTimeout(update, retry);
+  updating = false;
+  updateTimer = setTimeout(update, updateQueued ? 0 : retry);
+  updateQueued = false;
 }
 function boardUrl(url) {
   return '/?' + new URLSearchParams({ roadmap: url });
@@ -744,6 +759,7 @@ githubSignOut.addEventListener('click', async () => {
   githubSignOut.disabled = true;
   try {
     await githubAuthRequest('sign-out', 'POST');
+    if (snapshot) render(snapshot, waveLimit);
     githubSignOut.hidden = true;
     githubAuthStatus.textContent = '';
     await showGitHubAuth();

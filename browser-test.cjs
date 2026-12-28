@@ -744,7 +744,9 @@ test('cards summarize outstanding blockers and details link every blocker', asyn
 test('PR cards show accessible stage and check indicators for the primary open PR', async (t) => {
   const dir = await fs.mkdtemp(join(tmpdir(), 'roadmap-browser-pr-indicators-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
-  const pull = (number, stage, ci) => ({ number, path: '/example/demo/pull/' + number, stage, ci });
+  const pull = (number, stage, ci) => ({
+    number, path: '/example/demo/pull/' + number, stage, ci, head: 'a'.repeat(40), base: 'main',
+  });
   let primary = pull(72, 'Draft', 'PENDING');
   const secondary = pull(71, 'In review', 'FAILURE');
   const withPulls = (number, ...open) => makeIssue(number, [], { status: 'pr', open, pull: open[0] });
@@ -794,13 +796,159 @@ test('PR cards show accessible stage and check indicators for the primary open P
   assert.equal(await info.getByRole('link', { name: 'PR #72', exact: true }).count(), 1);
   assert.equal(await info.getByRole('link', { name: 'PR #71', exact: true }).count(), 1);
 
+  const disabled = page.waitForResponse((response) => response.url().endsWith('/pull-request-merges/preview'));
   primary = pull(72, 'In review', 'SUCCESS');
   await new Promise((resolve) => setTimeout(resolve, 1100));
   await page.clock.fastForward(60000);
   await page.getByRole('button', { name: /^#1\b.*Ready.*Checks passed/ }).waitFor();
   assert.equal(await badge(1, 'Ready', 'success').isVisible(), true);
   assert.equal(await badge(1, 'Checks passed', 'success').isVisible(), true);
+  assert.equal((await disabled).status(), 404);
+  assert.equal(await info.getByRole('button', { name: /^Merge PR/ }).count(), 0);
   assert.equal(await info.getByRole('link', { name: 'PR #71', exact: true }).count(), 1);
+});
+
+test('issue details confirm an exact green pull request and refresh after a merge', async (t) => {
+  const dir = await fs.mkdtemp(join(tmpdir(), 'roadmap-browser-pr-merge-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const roadmap = 'https://github.com/example/demo/issues/285';
+  const repository = { nameWithOwner: 'example/demo', visibility: 'PUBLIC' };
+  const firstHead = 'a'.repeat(40);
+  const newHead = 'b'.repeat(40);
+  const authorization = { login: 'approved-user', token: 'ghu_merge_fixture' };
+  const previews = [];
+  const mutations = [];
+  let head = firstHead;
+  let closed = false;
+  const finishRefresh = Promise.withResolvers();
+  t.after(finishRefresh.resolve);
+  const server = service({
+    roadmaps: [roadmap],
+    cacheDir: dir,
+    refreshInterval: 600000,
+    mergePullRequests: true,
+    githubAuth: {
+      authorizeMerge: async (req) => req.headers.cookie === 'fixture-auth=ok' ? authorization : null,
+      isCurrentMergeSession: (_req, session) => session === authorization,
+      handle(req, res, url) {
+        if (url.pathname !== '/github-auth/status') return false;
+        const signedIn = req.headers.cookie === 'fixture-auth=ok';
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ available: true, login: signedIn ? authorization.login : null, authorized: signedIn }));
+        return true;
+      },
+    },
+    read: async ({ number, path }) => {
+      const pulls = [50, 51, 52, 53, 54].map((number) => ({
+        number, path: '/example/demo/pull/' + number, head: number === 51 ? head : firstHead, base: 'main',
+        stage: number === 52 ? 'Draft' : 'In review', ci: number === 53 ? 'PENDING' : 'SUCCESS',
+      }));
+      if (closed) await finishRefresh.promise;
+      const issue = closed ? makeIssue(10, [], { status: 'done', pull: pulls[1] }) :
+        makeIssue(10, [], { status: 'pr', open: pulls, pull: pulls[0] });
+      return { number, path, title: 'Fixture roadmap', issues: [issue], external: [] };
+    },
+    githubMergeFetch: async (url, options) => {
+      assert.equal(options.headers.Authorization, 'Bearer ' + authorization.token);
+      if (url === 'https://api.github.com/graphql') {
+        const { number } = JSON.parse(options.body).variables;
+        assert.equal(options.method, 'POST');
+        previews.push(number);
+        const oid = number === 51 ? head : firstHead;
+        const pullRequest = {
+          number, state: 'OPEN', isDraft: false, headRefOid: oid, baseRefName: 'main',
+          baseRepository: repository, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN',
+          reviewDecision: number === 54 ? 'REVIEW_REQUIRED' : null,
+          statusCheckRollup: { state: 'SUCCESS', commit: { oid }, contexts: { totalCount: 2 } },
+          closingIssuesReferences: {
+            pageInfo: { hasNextPage: false },
+            nodes: [{ number: 10, repository, parent: { number: 285, repository } }],
+          },
+        };
+        return Response.json({ data: { repository: {
+          ...repository, defaultBranchRef: { name: 'main' }, squashMergeAllowed: true, pullRequest,
+        } } });
+      }
+      assert.equal(options.method, 'PUT');
+      mutations.push({ url, ...JSON.parse(options.body) });
+      closed = true;
+      return Response.json({ merged: true, sha: 'c'.repeat(40) });
+    },
+  });
+  await new Promise((resolve) => server.listen(0, 'localhost', resolve));
+  t.after(() => closeTestServer(server));
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(10000);
+  const origin = 'http://localhost:' + server.address().port;
+  const card = page.locator('[data-issue="10"]');
+  const actions = page.getByRole('button', { name: /^Merge PR/ });
+  const selected = page.getByRole('button', { name: /^Merge PR.*#51$/ });
+  const dialog = page.getByRole('dialog', { name: 'Merge pull request' });
+
+  const anonymous = await browser.newPage();
+  anonymous.setDefaultTimeout(10000);
+  await anonymous.goto(origin);
+  const denied = anonymous.waitForResponse((response) => response.url().endsWith('/pull-request-merges/preview'));
+  await anonymous.locator('[data-issue="10"]').click();
+  assert.equal((await denied).status(), 403);
+  assert.equal(await anonymous.getByRole('button', { name: /^Merge PR/ }).count(), 0);
+  assert.deepEqual(previews, []);
+  await anonymous.close();
+
+  await page.context().addCookies([{ name: 'fixture-auth', value: 'ok', url: origin }]);
+  await page.goto(origin);
+  const checkedReview = page.waitForResponse((response) => {
+    if (!response.url().endsWith('/pull-request-merges/preview')) return false;
+    const { pullRequest } = response.request().postDataJSON();
+    return pullRequest.endsWith('/54');
+  });
+  await card.click();
+  assert.equal((await checkedReview).status(), 409);
+  await expect(actions).toHaveCount(2);
+  await expect(page.getByText('GitHub requires approval before merging.')).toBeVisible();
+  assert.deepEqual(previews, [50, 51, 54]);
+  assert.deepEqual(mutations, []);
+
+  await selected.click();
+  await expect(dialog.getByRole('link')).toHaveAttribute('href', 'https://github.com/example/demo/pull/51');
+  await expect(dialog.getByText('example/demo PR #51')).toBeVisible();
+  await expect(dialog.getByText('main', { exact: true })).toBeVisible();
+  await expect(dialog.getByText(firstHead, { exact: true })).toBeVisible();
+  await expect(dialog.getByRole('combobox', { name: 'Merge method' })).toHaveValue('squash');
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(dialog).toBeHidden();
+  assert.deepEqual(mutations, []);
+
+  await selected.click();
+  head = newHead;
+  const refreshed = page.waitForResponse((response) => {
+    if (!response.url().endsWith('/pull-request-merges/preview')) return false;
+    const target = response.request().postDataJSON();
+    return target.pullRequest.endsWith('/51') && target.head === newHead && response.ok();
+  });
+  const confirm = dialog.getByRole('button', { name: 'Confirm merge' });
+  await confirm.click();
+  await expect(dialog.getByRole('alert')).toHaveText(/pull request head has changed/);
+  await expect(confirm).toBeDisabled();
+  assert.deepEqual(mutations, []);
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+
+  await refreshed;
+  await selected.click();
+  await expect(dialog.getByText(newHead, { exact: true })).toBeVisible();
+  await confirm.click();
+  await expect(page.getByText('example/demo PR #51 merged.')).toBeVisible();
+  await expect(selected).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /^Merge PR.*#50$/ })).toBeVisible();
+  await expect(card).toHaveAttribute('data-s', 'pr');
+  finishRefresh.resolve();
+  await expect(actions).toHaveCount(0);
+  await expect(card).toHaveAttribute('data-s', 'done');
+  assert.deepEqual(mutations, [{
+    url: 'https://api.github.com/repos/example/demo/pulls/51/merge', sha: newHead, merge_method: 'squash',
+  }]);
 });
 
 test('cards show full GitHub label names and refresh them without losing issue details', async (t) => {
