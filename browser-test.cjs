@@ -194,6 +194,9 @@ test('in-progress cards follow the current wave without rescheduling dependants'
   const third = makeIssue(3, [2]);
   const active = makeIssue(4, [3]);
   const cycle = makeIssue(6, [7]);
+  const peer = makeIssue(7, [6]);
+  const downstream = makeIssue(11, [6, 2, 80], { status: 'doing' });
+  const external = makeIssue(80, [], { status: 'done' });
   const release = { repository: 'example/demo', tag: 'v1.0.0', publishedAt: '2026-01-01T00:00:00Z' };
   const server = service({
     roadmaps: ['https://github.com/example/demo/issues/285'],
@@ -202,10 +205,10 @@ test('in-progress cards follow the current wave without rescheduling dependants'
     read: async ({ number, path }) => ({
       number, path, title: 'Fixture roadmap',
       issues: [
-        first, second, third, active, makeIssue(5, [4]), cycle, makeIssue(7, [6]),
+        first, second, third, active, makeIssue(5, [4]), cycle, peer, downstream,
         ...[8, 9, 10].map((id) => makeIssue(id, [1], { closed: true, status: 'done' })),
       ],
-      external: [],
+      external: [external],
       releaseAttributions: {
         4: [{ repository: release.repository, number: 41, state: 'released', release }],
       },
@@ -236,6 +239,9 @@ test('in-progress cards follow the current wave without rescheduling dependants'
   await expect(alarm).toBeVisible();
   await expect(card).toHaveAccessibleName(/In progress while blocked.*Blocked by #3 · #2/);
   await expect(wave(2).getByText('Dependency cycle')).toBeVisible();
+  const held = page.locator('[data-issue="11"]');
+  await expect(wave(2).locator(held)).toBeVisible();
+  await expect(held).toHaveAccessibleName(/In progress while blocked.*Blocked by #6 · #2 · #7/);
   await expect(wave(4).getByText('PR #41 · Released')).toBeVisible();
   await expect(wave(5).locator('[data-issue="5"]')).toBeVisible();
   const edge = page.locator('.links g[data-from="3"][data-to="4"] path').first();
@@ -244,13 +250,18 @@ test('in-progress cards follow the current wave without rescheduling dependants'
   await expect(page.locator('#info').getByText('Wave 2')).toBeVisible();
   await expect(page.locator('#info').getByRole('button', { name: 'Show #3 on board' })).toBeVisible();
 
-  Object.assign(second, { closed: true, status: 'done' });
+  for (const issue of [second, cycle, peer]) Object.assign(issue, { closed: true, status: 'done' });
   await refresh();
   await expect(wave(3).locator(card)).toBeVisible();
   await expect(wave(2).getByText('Completed')).toHaveCount(1);
+  await expect(wave(3).locator(held)).toBeVisible();
+  await expect(held.getByText('Depends on a cycle')).toBeVisible();
+  await expect(held.getByRole('img')).toHaveCount(0);
+  await expect(held).not.toHaveAccessibleName(/while blocked|Blocked by/);
   await expect(card.locator('.blockers')).toHaveText('Blocked by #3');
   await expect(edge).toHaveAttribute('d', /H.*V.*H/);
 
+  external.status = 'todo';
   third.status = 'done'; // Merged, still open, so wave 3 remains current.
   await refresh();
   await expect(card.getByText('After #3')).toBeVisible();
@@ -258,12 +269,14 @@ test('in-progress cards follow the current wave without rescheduling dependants'
   await expect(card).not.toHaveAccessibleName(/while blocked|Blocked by/);
   await expect(wave(3).locator(card)).toBeVisible();
 
-  active.status = cycle.status = 'todo';
+  await expect(held).toHaveAccessibleName(/In progress while blocked.*Blocked by #80/);
+  await expect(held.locator('.blockers')).toHaveText('Blocked by #80');
+  active.status = downstream.status = 'todo';
   await refresh();
   await expect(wave(4).locator(card)).toBeVisible();
-  await expect(wave('unscheduled').locator('[data-issue="6"]')).toBeVisible();
+  await expect(wave('unscheduled').locator(held)).toBeVisible();
   await expect(wave(5).locator('[data-issue="5"]')).toBeVisible();
-  await expect(page.locator('.node')).toHaveCount(10);
+  await expect(page.locator('.node')).toHaveCount(11);
 });
 
 test('ready and in-progress cards reflect status changes after refresh', async (t) => {
