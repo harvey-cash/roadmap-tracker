@@ -1,5 +1,4 @@
 const assert = require('node:assert/strict');
-const { EventEmitter } = require('node:events');
 const { test } = require('node:test');
 const fs = require('node:fs/promises');
 const http = require('node:http');
@@ -7,7 +6,8 @@ const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { createHash } = require('node:crypto');
 const { service } = require('./server.cjs');
-const { readLauncherConfig } = require('./codex-launcher.cjs');
+const { openCodexLauncher, readLauncherConfig } = require('./codex-launcher.cjs');
+const { appServerFixture } = require('./codex-app-server-fixture.cjs');
 const { parseIssueUrl, parseRepositoryUrl } = require('./roadmaps.cjs');
 const { listRepositoryIssues, read, status } = require('./github.cjs');
 
@@ -63,6 +63,15 @@ async function waitForSnapshot(origin, number, predicate) {
   throw Error('Snapshot did not settle');
 }
 
+async function waitForRun(read, status) {
+  for (let i = 0; i < 200; i++) {
+    const run = await read();
+    if (run?.status === status) return run;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.fail('Run did not reach ' + status);
+}
+
 function codexRequest(path, { via, headers, method = 'GET', body }) {
   return new Promise((resolve, reject) => {
     const req = http.request({ ...via, path, headers, method, agent: false }, async (response) => {
@@ -85,8 +94,15 @@ test('Codex starts require authorized issue identity and converge on one active 
   const socketPath = join(dir, 'serve.sock');
   const host = 'tracker.example:9447';
   const login = 'operator@example.com';
-  t.mock.property(process, 'env', { ...process.env, TRACKER_TEST_PRIVATE_SETTING: 'test-only-secret' });
-  const children = [];
+  let threadAttempts = 0;
+  const app = await appServerFixture(t, dir, {
+    threadStarted(_result, _params, reject) {
+      if (++threadAttempts === 2) {
+        reject();
+        return false;
+      }
+    },
+  });
   const commands = [];
   let lookupCount = 0;
   const entered = Promise.withResolvers();
@@ -97,7 +113,7 @@ test('Codex starts require authorized issue identity and converge on one active 
       ? [11, 12, 13, 14, 15].map(rawIssue).concat({ ...rawIssue(16), closed: true })
       : []),
     codex: {
-      tailscale: { socketPath, users: [login] }, executable: process.execPath,
+      tailscale: { socketPath, users: [login] }, appServerSocket: app.socketPath,
       repositories: { 'example/demo': { checkout: dir, base: 'main' } },
     },
     lookupIssue: async ({ repository, number }) => {
@@ -122,27 +138,11 @@ test('Codex starts require authorized issue identity and converge on one active 
           case 'ls-tree': return '100644 blob fixture';
           case 'rev-parse': return args[1] === '--show-toplevel' ? cwd : 'a'.repeat(40);
           case 'worktree':
-            if (args[2].startsWith('codex/issue-15-')) throw Error('fixture');
+            if (args[3].startsWith('codex/issue-15-')) throw Error('fixture');
         }
         return '';
       },
-      startProcess: (command, args, spawnOptions) => {
-        assert.equal(command, process.execPath);
-        assert.equal(spawnOptions.stdio, 'ignore');
-        assert.equal(spawnOptions.env.TRACKER_TEST_PRIVATE_SETTING, undefined);
-        const [mode, approval, cd, worktree, prompt] = args;
-        assert.deepEqual([mode, approval, cd], ['exec', '--approve-for-me', '--cd']);
-        assert.equal(worktree, spawnOptions.cwd);
-        assert.match(prompt, /Use \$orchestrate to deliver the operator-approved GitHub issue https:\/\/github\.com\/example\/demo\/issues\/11\./);
-        assert.match(prompt, /targeting main\./);
-        const child = new EventEmitter();
-        children.push(child);
-        queueMicrotask(() => {
-          if (children.length === 2) child.emit('error', Error('fixture'));
-          else child.emit('spawn');
-        });
-        return child;
-      },
+
     },
   });
   await server.listenTailscale();
@@ -201,10 +201,12 @@ test('Codex starts require authorized issue identity and converge on one active 
   assert.equal(first.status, 202);
   const running = await first.json();
   assert.equal(running.id, starting.id);
-  assert.deepEqual(Object.keys(running), ['id', 'issue', 'status']);
+  assert.deepEqual(Object.keys(running), ['id', 'issue', 'status', 'threadId', 'chatTitle']);
+  assert.equal(running.threadId, 'thread-1');
+  assert.match(running.chatTitle, /^Roadmap Tracker · example\/demo#11 · [a-f0-9]{8}$/);
   assert.equal(running.status, 'running');
   assert.equal(lookupCount, 1);
-  assert.equal(children.length, 1);
+  assert.equal(app.turns.length, 1);
   assert.deepEqual(commands.find(([verb]) => verb === 'fetch'), [
     'fetch', '--no-tags', 'origin', 'refs/heads/main:refs/remotes/origin/main',
   ]);
@@ -213,8 +215,21 @@ test('Codex starts require authorized issue identity and converge on one active 
     join(dir, 'codex-worktrees', running.id), 'a'.repeat(40),
   ]);
   assert.equal((await fetch(origin + '/codex-runs/' + running.id)).status, 403);
-  children[0].emit('close', 0);
-  assert.equal((await (await status(running.id)).json()).status, 'completed');
+  const startParams = app.requests.find(({ method }) => method === 'thread/start').params;
+  assert.deepEqual(startParams, {
+    cwd: join(dir, 'codex-worktrees', running.id), ephemeral: false, sandbox: 'danger-full-access',
+    approvalPolicy: 'never', serviceName: 'roadmap-tracker',
+  });
+  const turnParams = app.turns[0].params;
+  assert.equal(turnParams.clientUserMessageId, running.id);
+  assert.equal(turnParams.cwd, startParams.cwd);
+  assert.deepEqual(turnParams.sandboxPolicy, { type: 'dangerFullAccess' });
+  assert.equal(turnParams.approvalPolicy, 'never');
+  assert.match(turnParams.input[0].text, /Use \$orchestrate to deliver the operator-approved GitHub issue https:\/\/github\.com\/example\/demo\/issues\/11\./);
+  assert.match(turnParams.input[0].text, /targeting main\./);
+  assert.equal(app.turns[0].thread.name, running.chatTitle);
+  app.finish(0);
+  await waitForRun(async () => (await status(running.id)).json(), 'completed');
   assert.deepEqual(await (await boardStatus(issue)).json(),
     { available: true, authMode: 'tailscale', run: { ...running, status: 'completed' } });
 
@@ -223,7 +238,7 @@ test('Codex starts require authorized issue identity and converge on one active 
   assert.equal((await submit(issueUrl(13))).status, 404);
   assert.equal((await submit(issueUrl(14))).status, 409);
   assert.equal((await submit(issueUrl(15))).status, 503);
-  assert.equal(children.length, 1);
+  assert.equal(app.turns.length, 1);
 
   const failed = await submit(issue);
   assert.equal(failed.status, 503);
@@ -233,11 +248,10 @@ test('Codex starts require authorized issue identity and converge on one active 
   assert.equal(retry.status, 202);
   const restarted = await retry.json();
   assert.notEqual(restarted.id, failedId);
-  children[1].emit('close', -2);
   assert.equal((await (await submit(issue)).json()).id, restarted.id);
-  assert.equal(children.length, 3);
-  children[2].emit('close', 1);
-  assert.equal((await (await status(restarted.id)).json()).status, 'failed');
+  assert.equal(app.turns.length, 2);
+  app.finish(1, 'failed');
+  await waitForRun(async () => (await status(restarted.id)).json(), 'failed');
 });
 
 test('Codex Tailscale authorization requires the private Serve socket, exact login and origin', async (t) => {
@@ -250,7 +264,7 @@ test('Codex Tailscale authorization requires the private Serve socket, exact log
   const env = {
     TRACKER_CODEX_TAILSCALE_SOCKET: socketPath,
     TRACKER_CODEX_TAILSCALE_USERS: ` ${user}  coworker@example.com `,
-    TRACKER_CODEX: join(dir, 'missing-codex'),
+    TRACKER_CODEX_APP_SERVER_SOCKET: join(dir, 'missing.sock'),
     TRACKER_CODEX_REPOSITORIES: JSON.stringify({ 'example/demo': { checkout: dir, base: 'main' } }),
   };
   const codex = readLauncherConfig(env);
@@ -264,7 +278,7 @@ test('Codex Tailscale authorization requires the private Serve socket, exact log
   let lookups = 0;
   const server = service({
     host, codex, cacheDir: dir, roadmaps,
-    codexRuntime: { git: () => assert.fail('Git must not run without an executable') },
+    codexRuntime: { git: () => assert.fail('Git must not run without App Server') },
     read: async (roadmap) => snapshot(roadmap, [rawIssue(11)]),
     lookupIssue: async ({ repository, number }) => {
       lookups++;
@@ -336,7 +350,7 @@ test('Codex Tailscale authorization requires the private Serve socket, exact log
   assert.equal(lookups, 0);
   assert.equal((await request('/codex-runs/unknown'))[0], 404);
   assert.deepEqual(await request(endpoint, { method: 'POST' }).then(([status, data]) =>
-    [status, data.status, data.error]), [503, 'failed', 'Could not start Codex. Check the configured executable and service.']);
+    [status, data.status, data.error]), [503, 'failed', 'Could not start Codex. Check the local Codex App Server and its socket configuration.']);
   assert.equal(lookups, 1);
 });
 
@@ -352,6 +366,150 @@ test('Codex launcher stays disabled without Tailscale settings even with retired
   const origin = await start(t, { cacheDir: dir, codex, read: async (roadmap) => snapshot(roadmap) });
   assert.equal((await fetch(origin + '/codex-runs', { method: 'POST' })).status, 404);
   assert.ok(await waitForSnapshot(origin, 285, (data) => Boolean(data.roadmap)));
+});
+
+test('Codex requires the echoed permissions and a rejected first turn can be retried', async (t) => {
+  const dir = await fs.mkdtemp(join(await fs.realpath(tmpdir()), 'tracker-codex-grant-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  let threads = 0;
+  let turns = 0;
+  const app = await appServerFixture(t, dir, {
+    threadStarted(result) {
+      if (++threads === 1) result.sandbox = { type: 'workspaceWrite' };
+      if (threads === 2) result.approvalPolicy = 'on-request';
+    },
+    turnStarted({ reject }) {
+      if (++turns === 1) {
+        reject(-32602);
+        return false;
+      }
+    },
+  });
+  const launcher = makeTestLauncher(t, dir, app);
+  for (const _ of [1, 2]) {
+    const [status, body] = await launcher.start(selected(11), () => true);
+    assert.equal(status, 503);
+    assert.match(body.error, /did not grant full access/);
+    assert.equal(body.status, 'failed');
+  }
+  assert.equal(turns, 0);
+  const [rejected, refusal] = await launcher.start(selected(11), () => true);
+  assert.equal(rejected, 503);
+  assert.equal(refusal.status, 'failed');
+  assert.match(refusal.error, /rejected the turn request/);
+  const [accepted, run] = await launcher.start(selected(11), () => true);
+  assert.equal(accepted, 202);
+  assert.notEqual(refusal.id, run.id);
+  assert.equal(app.turns.length, 1);
+});
+
+test('Codex can retry definite overload and shutdown refusals without replaying ambiguous turns', async (t) => {
+  const dir = await fs.mkdtemp(join(await fs.realpath(tmpdir()), 'tracker-codex-admission-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const refusals = [
+    [-32001, { detail: 'private fixture detail' }],
+    [-32600, { reason: 'serverShuttingDown', detail: 'private fixture detail' }],
+    null,
+    [-32600, { reason: 'other', detail: 'private fixture detail' }],
+  ];
+  const app = await appServerFixture(t, dir, {
+    turnStarted({ reject }) {
+      const refusal = refusals.shift();
+      if (refusal) {
+        reject(...refusal);
+        return false;
+      }
+    },
+  });
+  const launcher = makeTestLauncher(t, dir, app);
+  const previous = new Set();
+  for (const _ of [1, 2]) {
+    const [status, run] = await launcher.start(selected(11), () => true);
+    assert.equal(status, 503);
+    assert.equal(run.status, 'failed');
+    assert.match(run.error, /busy or shutting down/);
+    assert.doesNotMatch(JSON.stringify(run), /private fixture detail/);
+    assert.ok(!previous.has(run.id));
+    previous.add(run.id);
+  }
+  const [status, run] = await launcher.start(selected(11), () => true);
+  assert.equal(status, 202);
+  assert.equal(run.status, 'running');
+  assert.ok(!previous.has(run.id));
+  assert.equal(app.turns.length, 1);
+
+  const [unknownStatus, unknown] = await launcher.start(selected(12), () => true);
+  assert.equal(unknownStatus, 202);
+  assert.equal(unknown.status, 'unconfirmed');
+  assert.deepEqual(await launcher.start(selected(12), () => true), [200, unknown]);
+  assert.equal(app.requests.filter(({ method }) => method === 'turn/start').length, 4);
+});
+
+function makeTestLauncher(t, dir, app, reconcileInterval = 10000) {
+  const launcher = openCodexLauncher({
+    appServerSocket: app.socketPath, repositories: { 'example/demo': { checkout: dir, base: 'main' } },
+  }, {
+    cacheDir: dir, reconcileInterval,
+    lookupIssue: async ({ repository, number }) => ({
+      nameWithOwner: repository, visibility: 'PUBLIC',
+      issueOrPullRequest: { __typename: 'Issue', number, state: 'OPEN' },
+    }),
+    git: async (checkout, [verb, arg]) => {
+      if (verb === 'rev-parse') return arg === '--show-toplevel' ? checkout : 'a'.repeat(40);
+      if (verb === 'remote') return 'https://github.com/example/demo.git';
+      if (verb === 'ls-tree') return '100644 blob fixture';
+      return '';
+    },
+  });
+  t.after(() => launcher.close());
+  return launcher;
+}
+
+test('Codex reconciles a lost acknowledgement and tracker restart without replaying the first turn', async (t) => {
+  const dir = await fs.mkdtemp(join(await fs.realpath(tmpdir()), 'tracker-codex-restart-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const app = await appServerFixture(t, dir, {
+    turnStarted({ thread, accept, socket }) {
+      // Desktop may interact with the chat before the tracker has its ack.
+      thread.turns.push({ id: 'other-turn', status: 'completed', items: [{
+        type: 'userMessage', clientId: 'desktop-message',
+      }] });
+      accept();
+      socket.terminate();
+      return false;
+    },
+  });
+  const first = makeTestLauncher(t, dir, app);
+  const [status, initial] = await first.start(selected(11), () => true);
+  assert.equal(status, 202);
+  assert.equal(initial.status, 'unconfirmed');
+  assert.equal(app.turns.length, 1);
+  assert.equal(initial.threadId, app.turns[0].thread.id);
+  assert.equal(Object.hasOwn(initial, 'worktree'), false);
+  const journal = join(dir, 'codex-runs.json');
+  assert.equal((await fs.stat(journal)).mode & 0o777, 0o600);
+  const [stored] = JSON.parse(await fs.readFile(journal, 'utf8'));
+  assert.equal(stored.issue, initial.issue);
+  assert.equal(stored.worktree, join(dir, 'codex-worktrees', initial.id));
+  assert.equal(stored.branch, 'codex/issue-11-' + initial.id);
+  assert.equal(stored.threadId, initial.threadId);
+  assert.equal(stored.dispatched, true);
+  assert.equal(stored.turnId, undefined);
+  first.close();
+
+  const restarted = makeTestLauncher(t, dir, app, 10);
+  assert.equal((await restarted.start(selected(11), () => true))[1].id, initial.id);
+  await waitForRun(() => restarted.get(initial.id), 'running');
+  assert.equal(app.turns.length, 1);
+  assert.equal(JSON.parse(await fs.readFile(journal, 'utf8'))[0].turnId, app.turns[0].turn.id);
+  app.finish(0, 'interrupted');
+  const finished = await waitForRun(() => restarted.get(initial.id), 'interrupted');
+  await waitForRun(async () => JSON.parse(await fs.readFile(journal, 'utf8'))[0], 'interrupted');
+  restarted.close();
+
+  const reload = makeTestLauncher(t, dir, app, 10);
+  assert.deepEqual(await reload.forIssue(initial.issue), finished);
+  assert.equal(app.requests.filter(({ method }) => method === 'turn/start').length, 1);
 });
 
 test('given adversarial issue parameters, when parsed, then only bounded canonical IDs pass', () => {
@@ -1164,13 +1322,13 @@ test('Codex launch defaults persist, require trusted Serve, and apply only to ne
   };
   const entered = Promise.withResolvers();
   const release = Promise.withResolvers();
-  const launches = [];
+  const app = await appServerFixture(t, dir);
   async function startWithSettings(socketPath) {
     const server = service({
       roadmaps: [roadmapUrl(285)], host, cacheDir: dir,
       read: async (roadmap) => snapshot(roadmap, [issue(11), issue(12), issue(13)]),
       codex: {
-        tailscale: { socketPath, users: [operator] }, executable: process.execPath,
+        tailscale: { socketPath, users: [operator] }, appServerSocket: app.socketPath,
         repositories: { 'example/demo': { checkout: dir, base: 'main' } },
       },
       lookupIssue: async ({ repository, number }) => {
@@ -1190,12 +1348,7 @@ test('Codex launch defaults persist, require trusted Serve, and apply only to ne
           if (verb === 'ls-tree') return '100644 blob fixture';
           return '';
         },
-        startProcess: (_exe, args) => {
-          const child = new EventEmitter();
-          launches.push(args);
-          queueMicrotask(() => child.emit('spawn'));
-          return child;
-        },
+
       },
     });
     await server.listenTailscale();
@@ -1261,7 +1414,10 @@ test('Codex launch defaults persist, require trusted Serve, and apply only to ne
     release.resolve();
   }
   assert.equal((await starting)[0], 202);
-  assert.deepEqual(launches[0].slice(4, -1), ['--model', chosen.model, '-c', 'model_reasoning_effort="high"']);
+  assert.equal(app.requests.find(({ method }) => method === 'thread/start').params.model, chosen.model);
+  assert.equal(app.turns[0].params.model, chosen.model);
+  assert.equal(app.turns[0].params.effort, 'high');
+  app.finish(0);
 
   const otherSocket = join(dir, 'restart.sock');
   const restarted = await startWithSettings(otherSocket);
@@ -1269,10 +1425,13 @@ test('Codex launch defaults persist, require trusted Serve, and apply only to ne
   const otherDefaults = await (await fetch(restarted + '/settings' + query(285))).json();
   assert.equal(otherDefaults.maxIssuesPerWave.trackerDefault, 8);
   assert.equal((await launch(12))[0], 202);
-  assert.deepEqual(launches[1].slice(4, -1), ['-c', 'model_reasoning_effort="medium"']);
+  assert.equal(app.requests.filter(({ method }) => method === 'thread/start')[1].params.model, undefined);
+  assert.equal(app.turns[1].params.model, undefined);
+  assert.equal(app.turns[1].params.effort, 'medium');
   assert.deepEqual(await save(inherited), [200, inherited]);
   assert.equal((await launch(13))[0], 202);
-  assert.deepEqual(launches[2].slice(4, -1), []);
+  assert.equal(app.requests.filter(({ method }) => method === 'thread/start')[2].params.model, undefined);
+  assert.equal(app.turns[2].params.effort, undefined);
 });
 
 test('GitHub operator authorization is optional and read-only by default', async (t) => {

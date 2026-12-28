@@ -6,10 +6,12 @@ Cards show prerequisites, related pull requests, checks, and approval holds.
 
 ## Run locally
 
-Install Node.js 24 and GitHub CLI. Sign in with `gh auth login` as the account
-that will run the server. Start it with one or more parent issue URLs.
+Install Node.js 24, Corepack, and GitHub CLI. Sign in with `gh auth login` as
+the account that will run the server. Install runtime dependencies from the
+checkout and start the tracker with one or more parent issue URLs.
 
 ```sh
+corepack pnpm install --prod --frozen-lockfile
 TRACKER_ROADMAPS='https://github.com/OWNER/REPO/issues/123' node server.cjs
 ```
 
@@ -62,8 +64,9 @@ another group, while dependency lines always connect the main issue cards.
 
 ## Run on a server
 
-Run `node server.cjs` under a service account and expose its loopback listener
-through a private proxy such as Tailscale Serve. Set `TRACKER_HOST` to the
+Install the runtime dependencies as above, run `node server.cjs` under a
+service account, and expose its loopback listener through a private proxy such
+as Tailscale Serve. Set `TRACKER_HOST` to the
 proxy's exact Host value, including the port if applicable. Configure the
 proxy's audience to match the audiences for the configured boards and their
 links. Everyone who can reach the tracker can add and view shared boards.
@@ -188,8 +191,8 @@ corepack pnpm exec playwright install chromium
 corepack pnpm test
 ```
 
-The tests use fixtures for GitHub responses and Chromium for the interactive
-board. The application has no npm runtime dependencies.
+The tests use fixtures for GitHub and Codex App Server responses and Chromium
+for the interactive board.
 
 ## Use the issue-to-PR skills
 
@@ -250,10 +253,25 @@ repository, and the target branch must contain
 `.agents/skills/orchestrate/SKILL.md`. Configure Codex and GitHub CLI for the
 service account before enabling the launcher. Use a GitHub identity that can
 publish task branches and PRs, and keep the target branch protected from that
-identity. Set `TRACKER_CODEX` if the Codex executable is not on the service's
-PATH. The launcher runs `codex exec --approve-for-me` so Codex uses
-workspace-write and reviews requests that need broader access. The configured
-account and project must allow the tools Orchestrate needs.
+identity. The configured account and project must allow the tools Orchestrate
+needs.
+
+### Connect the host Codex App Server
+
+Run the supported [Codex App Server](https://learn.chatgpt.com/docs/app-server)
+under the same OS account and Codex home used by the Desktop project. Configure
+`TRACKER_CODEX_APP_SERVER_SOCKET` with the absolute path to its private local
+Unix control socket. The socket and its resolved parent directory must be
+private to that account. Keep this socket distinct from the Tailscale Serve
+ingress and keep App Server off the network. The launcher works whether Desktop
+is connected or closed. When migrating from the headless launcher, remove the
+retired `TRACKER_CODEX` executable setting and set the App Server socket before
+using **Start with Codex**. Board and merge access remain available if the App
+Server is missing.
+
+Confirming a launch requests full filesystem and network access under the
+App Server's OS account with Codex command approval prompts disabled. The
+tracker checks the permissions the server grants before submitting the turn.
 
 ### Set up Tailscale Serve
 
@@ -318,13 +336,20 @@ target, remove both Tailscale launcher settings, and restart the tracker.
 ### Launch Codex and check a run
 
 On the board, open a visible, open issue from a configured repository, choose
-**Start with Codex**, and confirm the issue shown. Use **Check run** to view
-the status without starting another run. A second start for an active issue
-returns its existing run. A `completed` status means Codex exited successfully.
-Review the run and any resulting PR before merging. Run statuses are kept for
-the lifetime of the tracker process. Task worktrees and branches are retained
-under the configured checkout and `TRACKER_CACHE/codex-worktrees/` for
-inspection and cleanup after work ends.
+**Start with Codex**, and confirm the issue shown. Find the matching named chat
+in Desktop to review or continue its conversation. Use **Check run** to view the
+first turn's status without starting another run. A second start for an active
+issue returns its existing run. A finished turn indicates that App Server
+finished the conversation turn. Check the chat and any resulting PR for the
+outcome.
+
+The tracker keeps a private bounded run history in its cache, including the
+worktree, thread, and first-turn identifiers. If the service cannot confirm
+whether a turn started, it checks App Server history with backoff and keeps
+the issue reserved without replaying the turn. Inspect the named chat in
+Desktop if confirmation stays unavailable. Keep the cache with the tracker
+across restarts. Worktrees under `TRACKER_CACHE/codex-worktrees/` and their
+branches are retained for inspection and cleanup after work ends.
 
 ### Set the Codex model and reasoning effort
 
@@ -335,8 +360,8 @@ override. **Reset Codex defaults** omits both overrides. Select an effort
 supported by the chosen model. Settings are saved on the tracker and leave the
 service account's Codex configuration and existing runs intact.
 
-Codex resolves omitted settings using its normal CLI rules. Setting either
-tracker default passes an explicit override to Codex, which skips both model and
-effort values from its optional `[models.new_thread]` settings.
+The tracker applies a configured model when creating the thread and starting
+its first turn. It applies a configured reasoning effort when starting that
+turn. Codex resolves omitted settings using its own configuration.
 
 [MIT license](LICENSE)
