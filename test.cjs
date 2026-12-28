@@ -1987,3 +1987,29 @@ test('attention counts each issue once and separates authorized run outcomes fro
   assert.equal(attention(task, { status: 'completed', outcome: 'no-pr' }).needs, true);
   assert.equal(attention(task).label, 'Ready');
 });
+
+test('reopening a merged issue restores approval holds and downstream blocking until closed', async () => {
+  const { attention, counts } = await import('./attention.mjs');
+  const { schedule } = await import('./waves.mjs');
+  const prerequisite = issue(1, [], { status: 'done' });
+  const merged = (closed) => issue(2, [1], {
+    closed,
+    ...status({ state: closed ? 'CLOSED' : 'OPEN' }, ['human-review-required'], [pull('MERGED')]),
+  });
+  const board = { issues: [prerequisite, merged(true), issue(3, [2])], external: [] };
+  const presentation = () => attention(schedule(board.issues, []).byId.get('2'));
+  assert.equal(presentation().label, 'Done');
+  assert.deepEqual(counts(board), { needs: 0, ready: 1, active: 0 });
+  board.issues[1] = merged(false);
+  assert.equal(presentation().label, 'Needs you');
+  assert.deepEqual(counts(board), { needs: 1, ready: 0, active: 0 });
+  prerequisite.status = 'doing';
+  assert.equal(presentation().label, 'Blocked');
+  assert.deepEqual(presentation().reasons, ['Human review']);
+  assert.deepEqual(counts(board), { needs: 0, ready: 0, active: 1 });
+  prerequisite.status = 'done';
+  assert.equal(presentation().needs, true);
+  board.issues[1] = merged(true);
+  assert.equal(presentation().label, 'Done');
+  assert.deepEqual(counts(board), { needs: 0, ready: 1, active: 0 });
+});

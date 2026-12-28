@@ -251,7 +251,16 @@ function render(snapshot, waveLimit) {
   }
 
   function blockers(issue) {
-    return issue.cancelled || issue.status === 'done' ? [] : issue.waiting;
+    return issue.closed || issue.cancelled ? [] : issue.waiting;
+  }
+
+  function primaryPull(issue) {
+    return reviewPull(issue) ?? issue.open[0];
+  }
+
+  function activityLabel(issue) {
+    if (issue.status === 'todo' || (issue.status === 'done' && !issue.closed)) return '';
+    return labels[issue.status];
   }
 
   const currentWaveIndex = waves.findIndex((cards) => !isWaveComplete(cards));
@@ -337,8 +346,9 @@ function render(snapshot, waveLimit) {
       const remaining = waiting.length - shown.length;
       if (remaining) shown.push(remaining + ' more');
       const blockerSummary = shown.length ? 'Blocked by ' + shown.join(' · ') : '';
-      const pull = issue.status === 'pr' ? issue.open[0] : null;
+      const pull = primaryPull(issue);
       const indicators = pull ? [
+        ...(issue.open.length > 1 ? [['neutral', 'PR #' + pull.number]] : []),
         pull.stage === 'Draft' ? ['neutral', 'Draft'] : ['neutral', 'In review'],
         checkStates.get(pull.ci) ?? ['neutral', pull.ci ? 'Checks unknown' : 'No checks'],
       ] : [];
@@ -363,7 +373,7 @@ function render(snapshot, waveLimit) {
         status.textContent = state.label;
         reason.textContent = state.reasons.filter((text) => !indicators.some(([, title]) => title === text)).join(' · ');
         btn.setAttribute('aria-label', [
-          name(issue), issue.title, state.label, ...state.reasons, issue.status === 'todo' ? '' : labels[issue.status], owner(issue),
+          name(issue), issue.title, state.label, ...state.reasons, activityLabel(issue), owner(issue),
           issueStateText(issue), blockerSummary, ...indicators.map(([, text]) => text), ...releaseFacts,
         ].filter(Boolean).join('. '));
       };
@@ -542,7 +552,7 @@ function render(snapshot, waveLimit) {
       issueLink.title = 'View issue on GitHub';
       const facts = element('div', info, 'facts');
       icon(facts, issue.status);
-      if (issue.status !== 'todo') element('span', facts, '', labels[issue.status]);
+      if (activityLabel(issue)) element('span', facts, '', activityLabel(issue));
       element(
         'span',
         facts,
@@ -558,7 +568,7 @@ function render(snapshot, waveLimit) {
         ? 'Human approval after blockers clear.' : 'Human approval is outstanding.');
       if (issue.cancelled || !issue.wave)
         element('p', info, 'warning', issueStateText(issue));
-      const primary = reviewPull(issue) ?? issue.open[0];
+      const primary = primaryPull(issue);
       const pullRows = issue.open.map((pull) => {
         const row = element('div', info, pull === primary ? 'facts pr' : 'facts pr full');
         link(row, 'PR #' + pull.number, pull.path);
@@ -579,7 +589,7 @@ function render(snapshot, waveLimit) {
       const launch = element('div', actions, 'launch' + (waiting.length || primary || issue.reviewRequired ? ' full' : ''));
       if (!issue.closed && !issue.cancelled)
         addCodexAction(launch, element, issueLink.href, 'https://github.com' + snapshot.path,
-          (run) => noteRun(issue.path, run));
+          (run) => noteRun(issue.path, run), issue.presentation.run);
       if (primary) {
         link(actions, (reviewPull(issue) ? 'Review PR' : 'View PR') + ' on GitHub ↗', primary.path);
       } else if (waiting.length) {

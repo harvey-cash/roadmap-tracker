@@ -347,6 +347,8 @@ test('given a live board, when membership and dependencies change, then both vie
     await page.locator('#detail-link').textContent(),
     '#25 · Renamed fixture issue 25 ↗',
   );
+  await expect(page.locator('[data-issue="25"]')).toContainText('Blocked by #80');
+  await expect(page.locator('#info .sheet-status')).toHaveText('Blocked · Human review');
   assert.equal(await page.locator('[data-issue="30"]').count(), 0);
   assert.equal(await page.locator('[data-issue="31"]').count(), 1);
   assert.equal(await page.locator('[data-from="24"][data-to="25"]').count(), 0);
@@ -819,6 +821,7 @@ test('PR cards show accessible stage and check indicators for the primary open P
         withPulls(4, pull(75, 'In review', 'UNRECOGNIZED')),
         withPulls(5, pull(76, 'Draft', 'EXPECTED')),
         makeIssue(6, [], { status: 'done', pull: primary }),
+        withPulls(7, pull(79, 'Draft', 'PENDING'), pull(78, 'In review', 'SUCCESS')),
       ],
       external: [],
     }),
@@ -845,6 +848,13 @@ test('PR cards show accessible stage and check indicators for the primary open P
   assert.equal(await card(6).locator('.pr-indicators').count(), 0);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
 
+  await expect(card(7)).toHaveAccessibleName(/Needs you.*PR #78.*In review.*Checks passed/);
+  await expect(card(7)).not.toContainText('Draft');
+  await card(7).click();
+  await expect(page.locator('#info .pr:visible')).toContainText('PR #78');
+  await expect(page.getByRole('link', { name: 'Review PR on GitHub' })).toHaveAttribute('href',
+    'https://github.com/example/demo/pull/78');
+  await page.keyboard.press('Escape');
   await primaryCard.click();
   await page.locator('#detail-toggle').click();
   const info = page.getByRole('region', { name: 'Issue details' });
@@ -1441,7 +1451,7 @@ test('authorized run evidence updates the card, filter and tab together and expi
   const page = await browser.newPage();
   await page.clock.install();
   let status = 'failed';
-  await page.route('**/codex-runs?*', (route) => route.fulfill({
+  await page.route('**/codex-runs?*', (route) => status === 'offline' ? route.abort() : route.fulfill({
     json: { available: Boolean(status), run: status && { status, id: 'fixture-run' } },
   }));
   await page.goto('http://localhost:' + server.address().port);
@@ -1460,8 +1470,38 @@ test('authorized run evidence updates the card, filter and tab together and expi
   await card.click();
   await expect(card).toContainText('Active');
   await expect(page.locator('#filter-active b')).toHaveText('1');
+  const start = page.getByRole('button', { name: 'Start with Codex' });
+  const check = page.getByRole('button', { name: 'Check run' });
+  const ready = page.locator('#filter-ready b');
+  status = 'offline';
+  await page.clock.fastForward(3000);
+  await expect(card).toContainText('Run unconfirmed');
+  await expect(ready).toHaveText('1');
+  await expect(page.locator('#filter-active b')).toHaveText('0');
+  await expect(start).toBeDisabled();
+  await expect(check).toBeEnabled();
+  await page.keyboard.press('Escape');
+  await card.click();
+  await expect(check).toBeEnabled();
+  await expect(start).toBeDisabled();
+  await expect(page.locator('#info')).not.toContainText('fixture-run');
+  status = 'running';
+  await check.click();
+  await expect(card).toContainText('Active');
+  await expect(start).toBeDisabled();
+  status = 'completed';
+  await check.click();
+  await expect(start).toBeEnabled();
+  await expect(ready).toHaveText('2');
+  await expect(card).toContainText('Ready');
+  status = 'running';
+  await page.keyboard.press('Escape');
+  await card.click();
+  await expect(check).toBeEnabled();
   status = null;
-  await page.getByRole('button', { name: 'Check run' }).click();
+  await check.click();
+  await expect(start).toBeHidden();
+  await expect(check).toBeHidden();
   await expect(card).toContainText('Ready');
   await expect(page.locator('#filter-active b')).toHaveText('0');
   assert.doesNotMatch(await page.evaluate(() => JSON.stringify([localStorage, sessionStorage])), /fixture-run/);

@@ -29,7 +29,7 @@ export function reviewPull(issue) {
 export function attention(issue, evidence = recentRuns.get(issue.path?.toLowerCase())) {
   const reasons = [];
   const idle = { needs: false, ready: false, active: false, reasons };
-  if (issue.cancelled || issue.closed || issue.status === 'done')
+  if (issue.cancelled || issue.closed)
     return { ...idle, label: issue.cancelled ? 'Cancelled' : 'Done' };
 
   const run = evidence?.stale ? undefined : evidence?.status;
@@ -56,8 +56,10 @@ export function attention(issue, evidence = recentRuns.get(issue.path?.toLowerCa
     else if (pull.ci === 'No checks') label = 'No checks';
     return { ...idle, run, label, active: true };
   }
-  if (running || issue.status === 'doing') return { ...idle, run, label: 'Active', active: true };
   if (run === 'unconfirmed') return { ...idle, run, label: 'Run unconfirmed' };
+  if (running || issue.status === 'doing') return { ...idle, run, label: 'Active', active: true };
+  // A merged PR can leave a reopened issue with a live approval hold.
+  if (issue.status === 'done' && !issue.reviewRequired) return { ...idle, run, label: 'Done' };
   return { ...idle, run, label: issue.ready ? 'Ready' : 'Blocked', ready: issue.ready };
 }
 
