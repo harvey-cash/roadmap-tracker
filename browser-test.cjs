@@ -208,7 +208,9 @@ test('ready and in-progress cards reflect status changes after refresh', async (
         makeIssue(8, [9]),
         makeIssue(9, [8]),
         makeIssue(10, [11]),
-        makeIssue(11, [], { status: 'done', closed: true, reviewRequired: true }),
+        makeIssue(11, [], {
+          status: 'done', closed: updated, reviewRequired: true, labels: ['human-review-required'],
+        }),
       ],
       external: [],
     }),
@@ -231,6 +233,7 @@ test('ready and in-progress cards reflect status changes after refresh', async (
   await badge(1).waitFor();
   assert.equal(await readyCards.count(), 1);
   assert.equal(await readyCards.getAttribute('data-issue'), '1');
+  assert.equal(await card(10).getByText('Blocked by #11 (approval)').count(), 1);
   assert.equal(await page.locator('.node .ready-tag').count(), 1);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
   assert.match(await card(3).getAttribute('aria-label'), /In progress/);
@@ -249,9 +252,14 @@ test('ready and in-progress cards reflect status changes after refresh', async (
   await page.clock.fastForward(60000);
   await badge(2).waitFor();
   assert.equal(await badge(1).count(), 0);
-  assert.equal(await readyCards.count(), 1);
-  assert.equal(await readyCards.getAttribute('data-issue'), '2');
-  assert.equal(await page.locator('.node .ready-tag').count(), 1);
+  assert.equal(await badge(10).count(), 1);
+  assert.equal(await readyCards.count(), 2);
+  assert.equal(await page.locator('.node .ready-tag').count(), 2);
+  assert.equal(await card(10).getByText('Blocked by #11 (approval)').count(), 0);
+  await card(11).click();
+  const details = page.locator('#info');
+  assert.equal(await details.getByText('Labels · human-review-required', { exact: true }).count(), 1);
+  assert.equal(await details.getByText('Human approval is outstanding.', { exact: true }).count(), 0);
   assert.match(await card(1).getAttribute('aria-label'), /In progress/);
   assert.equal(await animation(1), 'issue-in-progress');
   assert.equal(await animation(3), 'none');

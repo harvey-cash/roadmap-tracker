@@ -82,7 +82,7 @@ function pullView(pull) {
 function status(issue, labels, pulls) {
   pulls.sort((a, b) => b.number - a.number);
   const merged = pulls.find((p) => p.state === 'MERGED');
-  const reviewRequired = labels.includes(approvalLabel);
+  const reviewRequired = issue.state !== 'CLOSED' && labels.includes(approvalLabel);
   const open = pulls.filter((p) => p.state === 'OPEN').map(pullView);
   if (merged || done(issue)) {
     return {
@@ -220,6 +220,7 @@ async function read(roadmap, graphql = request, canShare) {
       if (!selected.has(key))
         external.set(key, {
           ...issueView(blocker, repository),
+          closed: blocker.state === 'CLOSED',
           status: done(blocker) ? 'done' : 'todo',
           cancelled: blocker.stateReason === 'NOT_PLANNED',
         });

@@ -57,19 +57,24 @@ function placeWaves(byId, waveLimit, previous) {
   }
 }
 
+// Older saved snapshots can still carry active approval flags on closed issues.
+function withoutClosedApproval(issue) {
+  return issue.closed === true && issue.reviewRequired ? { ...issue, reviewRequired: false } : issue;
+}
+
 export function schedule(issues, external, waveLimit = maxIssuesPerWave.initial, previous = []) {
   const byId = new Map(
     issues.map((issue) => [
       issue.id,
       {
-        ...issue,
+        ...withoutClosedApproval(issue),
         next: [],
         parents: [],
         ancestors: new Set(),
       },
     ]),
   );
-  const outside = new Map(external.map((issue) => [issue.id, issue]));
+  const outside = new Map(external.map((issue) => [issue.id, withoutClosedApproval(issue)]));
   for (const issue of byId.values()) {
     for (const id of issue.after) {
       const parent = byId.get(id);
