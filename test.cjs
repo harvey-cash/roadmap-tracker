@@ -403,6 +403,48 @@ test('Codex requires the echoed permissions and a rejected first turn can be ret
   assert.equal(app.turns.length, 1);
 });
 
+test('Codex can retry definite overload and shutdown refusals without replaying ambiguous turns', async (t) => {
+  const dir = await fs.mkdtemp(join(await fs.realpath(tmpdir()), 'tracker-codex-admission-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const refusals = [
+    [-32001, { detail: 'private fixture detail' }],
+    [-32600, { reason: 'serverShuttingDown', detail: 'private fixture detail' }],
+    null,
+    [-32600, { reason: 'other', detail: 'private fixture detail' }],
+  ];
+  const app = await appServerFixture(t, dir, {
+    turnStarted({ reject }) {
+      const refusal = refusals.shift();
+      if (refusal) {
+        reject(...refusal);
+        return false;
+      }
+    },
+  });
+  const launcher = makeTestLauncher(t, dir, app);
+  const previous = new Set();
+  for (const _ of [1, 2]) {
+    const [status, run] = await launcher.start(selected(11), () => true);
+    assert.equal(status, 503);
+    assert.equal(run.status, 'failed');
+    assert.match(run.error, /busy or shutting down/);
+    assert.doesNotMatch(JSON.stringify(run), /private fixture detail/);
+    assert.ok(!previous.has(run.id));
+    previous.add(run.id);
+  }
+  const [status, run] = await launcher.start(selected(11), () => true);
+  assert.equal(status, 202);
+  assert.equal(run.status, 'running');
+  assert.ok(!previous.has(run.id));
+  assert.equal(app.turns.length, 1);
+
+  const [unknownStatus, unknown] = await launcher.start(selected(12), () => true);
+  assert.equal(unknownStatus, 202);
+  assert.equal(unknown.status, 'unconfirmed');
+  assert.deepEqual(await launcher.start(selected(12), () => true), [200, unknown]);
+  assert.equal(app.requests.filter(({ method }) => method === 'turn/start').length, 4);
+});
+
 function makeTestLauncher(t, dir, app, reconcileInterval = 10000) {
   const launcher = openCodexLauncher({
     appServerSocket: app.socketPath, repositories: { 'example/demo': { checkout: dir, base: 'main' } },

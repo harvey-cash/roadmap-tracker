@@ -7,9 +7,11 @@ const WebSocket = require('ws');
 const requestTimeout = 5000;
 
 class AppServerResponseError extends Error {
-  constructor(code) {
+  constructor(error) {
     super('App Server request failed');
-    this.code = code;
+    this.code = Number.isInteger(error.code) ? error.code : undefined;
+    this.refusedAdmission = this.code === -32001 ||
+      (this.code === -32600 && error.data?.reason === 'serverShuttingDown');
   }
 }
 
@@ -64,7 +66,7 @@ async function connectAppServer(socketPath, { onEvent, onClose } = {}) {
     if (!request) return;
     clearTimeout(request.timer);
     pending.delete(message.id);
-    if (message.error) request.reject(new AppServerResponseError(message.error.code));
+    if (message.error) request.reject(new AppServerResponseError(message.error));
     else if (!Object.hasOwn(message, 'result')) request.reject(Error('App Server response was incomplete'));
     else request.resolve(message.result);
   });

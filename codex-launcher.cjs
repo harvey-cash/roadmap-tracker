@@ -75,6 +75,7 @@ const errors = {
   issue_closed: [409, 'The GitHub issue is closed.'],
   checkout_unavailable: [503, 'The Codex checkout or its Orchestrate skill is unavailable.'],
   codex_unavailable: [503, 'Could not start Codex. Check the local Codex App Server and its socket configuration.'],
+  codex_busy: [503, 'Codex App Server is busy or shutting down. Try again shortly.'],
   codex_rejected: [503, 'Codex App Server rejected the turn request. Check its version and the launcher settings.'],
   codex_permissions: [503, 'Codex App Server did not grant full access with no command approval prompts.'],
   storage_unavailable: [503, 'Could not save the Codex run. Check tracker storage before starting another run.'],
@@ -343,8 +344,10 @@ function openCodexLauncher(options, {
       await persistStatus();
       await applyTurn(run, result.turn);
     } catch (error) {
-      if (error instanceof AppServerResponseError && [-32601, -32602].includes(error.code))
-        return fail(run, 'codex_rejected');
+      if (error instanceof AppServerResponseError) {
+        if (error.refusedAdmission) return fail(run, 'codex_busy');
+        if ([-32601, -32602].includes(error.code)) return fail(run, 'codex_rejected');
+      }
       await unconfirmed(run);
     }
     schedule(run, monitor);

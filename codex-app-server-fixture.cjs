@@ -20,7 +20,8 @@ async function appServerFixture(t, dir, { threadStarted, turnStarted } = {}) {
       requests.push(item);
       const { id, method, params } = item;
       const reply = (result) => socket.send(JSON.stringify({ id, result }));
-      const reject = (code = -32602) => socket.send(JSON.stringify({ id, error: { code, message: 'fixture error' } }));
+      const reject = (code = -32602, data) =>
+        socket.send(JSON.stringify({ id, error: { code, message: 'fixture error', data } }));
       switch (method) {
         case 'initialize': return reply({});
         case 'initialized': return;
