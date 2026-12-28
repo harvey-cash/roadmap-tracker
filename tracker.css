@@ -632,6 +632,14 @@ button {
   font-size: 18px;
 }
 
+#merge-head {
+  overflow-wrap: anywhere;
+}
+
+#merge-error:empty {
+  display: none;
+}
+
 #roadmap-url,
 #repository-url {
   display: block;
