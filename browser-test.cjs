@@ -999,38 +999,23 @@ test('cards show full GitHub label names and refresh them without losing issue d
   assert.equal(await detail.getByText('Labels · enhancement, custom: verified').isVisible(), true);
 });
 
-test('release dividers split wave history without duplicating cards or moving dependencies', async (t) => {
+test('release timeline is chronological across dependency waves', async (t) => {
   const dir = await fs.mkdtemp(join(tmpdir(), 'roadmap-browser-release-waves-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
-  const first = { repository: 'example/demo', tag: 'v1.0.0', publishedAt: '2026-01-01T00:00:00Z' };
-  const second = { repository: 'example/other', tag: 'v1.1.0-rc.1', publishedAt: '2026-01-02T00:00:00Z' };
-  const later = { repository: 'example/demo', tag: 'v1.2.0', publishedAt: '2026-01-03T00:00:00Z' };
-  let title = 'Fixture roadmap';
-  const fact = (number, state, release) => ({
-    repository: release?.repository ?? 'example/demo', number, state, release,
-  });
-  let releaseAttributions = {
-    1: [fact(12, 'released', second), fact(11, 'released', first)],
-    2: [fact(21, 'released', first), fact(22, 'unreleased'), fact(23, 'unknown'), fact(24, 'unmerged')],
-    4: [fact(41, 'released', second)],
-    5: [fact(51, 'released', first)],
-  };
+  const early = { repository: 'example/demo', tag: 'v1.0.0', publishedAt: '2026-01-01T00:00:00Z' };
+  const late = { repository: 'example/demo', tag: 'v1.1.0', publishedAt: '2026-01-03T00:00:00Z' };
   const server = service({
-    roadmaps: ['https://github.com/example/demo/issues/285'],
-    cacheDir: dir,
-    refreshInterval: 1000,
-    read: async ({ number, path }) => ({
-      number, path, title,
-      issues: [
-        makeIssue(1, [], { closed: true, status: 'done' }),
-        makeIssue(2, [], { status: 'done' }),
-        makeIssue(3, [], { closed: true, status: 'done' }),
-        makeIssue(4, [], { closed: true, status: 'done' }),
-        makeIssue(5, [], { status: 'done' }),
-        makeIssue(6, [1, 2, 4]),
-        makeIssue(7, [6]),
-      ],
-      external: [], releaseAttributions,
+    roadmaps: ['https://github.com/example/demo/issues/285'], cacheDir: dir,
+    read: async ({ number, path }) => ({ number, path, title: 'Fixture roadmap',
+      issues: [makeIssue(1, [], { closed: true, status: 'done' }),
+        makeIssue(2, [1], { closed: true, status: 'done' }),
+        makeIssue(3, [2], { closed: true, status: 'done' })],
+      external: [], releaseAttributions: {
+        1: [{ repository: 'example/demo', number: 11, state: 'released', release: late }],
+        2: [{ repository: 'example/demo', number: 12, state: 'released', release: early },
+          { repository: 'example/demo', number: 14, state: 'unreleased' }],
+        3: [{ repository: 'example/demo', number: 13, state: 'unknown' }],
+      },
     }),
   });
   await new Promise((resolve) => server.listen(0, 'localhost', resolve));
@@ -1038,80 +1023,21 @@ test('release dividers split wave history without duplicating cards or moving de
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 1280, height: 850 } });
-  page.setDefaultTimeout(10000);
-  await page.clock.install();
   await page.goto('http://localhost:' + server.address().port);
-
-  const wave = page.locator('[data-wave="1"]');
-  const dividers = wave.locator('.release-divider');
-  const group = (index) => wave.locator('.track').nth(index);
-  const ids = (track) => track.locator('.node').evaluateAll((nodes) => nodes.map((node) => node.dataset.issue));
-  const card = wave.getByRole('button', { name: /^#2\b/ });
-  const refresh = async () => {
-    await new Promise((resolve) => setTimeout(resolve, 1100));
-    await page.clock.fastForward(60000);
-  };
-  await expect(dividers).toHaveText([
-    'Release v1.0.0 · example/demo', 'Release v1.1.0-rc.1 · example/other', 'Remaining work',
+  const timeline = page.locator('.release-timeline');
+  await expect(timeline.locator('li')).toHaveText([
+    'v1.0.0 · example/demo · 2026-01-01T00:00:00Z',
+    'v1.1.0 · example/demo · 2026-01-03T00:00:00Z',
   ]);
-  assert.equal(await page.getByText('3 waves · 7 issues · Max 5 per wave').count(), 1);
-  assert.deepEqual(await page.locator('.wave-divider').allTextContents(), ['Current wave', 'Future waves']);
-  assert.equal(await wave.getByRole('heading', { name: 'Wave 01', exact: true }).count(), 1);
-  assert.equal(await wave.getByRole('link', { name: 'Release v1.0.0 · example/demo' }).getAttribute('href'),
-    'https://github.com/example/demo/releases/tag/v1.0.0');
-  assert.deepEqual(await ids(group(0)), []);
-  assert.deepEqual(await ids(group(1)), ['1', '4']);
-  assert.deepEqual(await ids(group(2)), ['2', '3', '5']);
-  await expect(group(0).getByRole('link', { name: 'PR #21 · Released' })).toHaveAttribute('href', 'https://github.com/example/demo/pull/21');
-  await expect(group(0).getByRole('link', { name: 'PR #51 · Released' })).toBeVisible();
-  await expect(card).toHaveAccessibleName(/PR #22 · Merged · unreleased.*PR #23 · Release unknown.*PR #24 · Not merged/);
-  assert.equal(await page.locator('.node').count(), 7);
-  const wires = page.locator('.links g[data-from][data-to]');
-  assert.deepEqual((await wires.evaluateAll((nodes) => nodes.map((node) => node.dataset.from + '>' + node.dataset.to))).sort(),
-    ['1>6', '2>6', '4>6', '6>7']);
-  const routed = await page.locator('.links g[data-from="1"][data-to="6"] > path').first().getAttribute('d');
-  assert.equal(routed.match(/H/g).length, 2);
-
-  const focusTargets = [
-    wave.getByRole('link', { name: 'Release v1.0.0 · example/demo' }),
-    group(0).getByRole('link', { name: '#2 · Fixture issue 2' }),
-    group(0).getByRole('link', { name: 'PR #21 · Released' }),
-  ];
-  for (const [index, target] of focusTargets.entries()) {
-    await target.focus();
-    title = 'Refreshed release board ' + (index + 1);
-    await refresh();
-    await expect(page.getByRole('heading', { name: title, exact: true })).toBeVisible();
-    await expect(target).toBeFocused();
-  }
-
-  await page.setViewportSize({ width: 375, height: 812 });
-  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
-  await card.focus();
-  await page.keyboard.press('Enter');
+  await expect(page.locator('[data-wave="1"] [data-issue="1"]')).toHaveAccessibleName(/Released in v1.1.0/);
+  await expect(page.locator('[data-wave="2"] [data-issue="2"]')).toHaveAccessibleName(/Released in v1.0.0/);
+  await expect(page.locator('[data-wave="3"] [data-issue="3"]')).toHaveAccessibleName(/Release unknown/);
+  await page.locator('[data-issue="2"]').click();
   const detail = page.getByRole('region', { name: 'Issue details' });
   await expect(detail.getByText('Released in v1.0.0', { exact: true })).toBeVisible();
-  await expect(detail.getByText('Release unknown', { exact: true })).toBeVisible();
-  await expect(detail.getByText('Not merged', { exact: true })).toBeVisible();
-
-  const detailPull = detail.getByRole('link', { name: 'PR #22', exact: true });
-  await detailPull.focus();
-  releaseAttributions = { ...releaseAttributions, 2: [
-    fact(21, 'released', first), fact(22, 'released', later), fact(23, 'unknown'), fact(24, 'unmerged'),
-  ] };
-  await refresh();
-  await expect(wave.getByRole('link', { name: 'Release v1.2.0 · example/demo' })).toBeVisible();
-  await expect(detail.getByText('Released in v1.2.0', { exact: true })).toBeVisible();
-  await expect(detailPull).toBeFocused();
-  await page.keyboard.press('Escape');
-  await expect(card).toBeFocused();
-  assert.equal(await wave.locator('.node').count(), 5);
-
-  releaseAttributions = {};
-  await refresh();
-  await expect(dividers).toHaveCount(0);
-  assert.equal(await wave.locator('.track').count(), 1);
-  assert.deepEqual(await ids(group(0)), ['1', '2', '3', '4', '5']);
+  await expect(detail.getByText('Merged · unreleased', { exact: true })).toBeVisible();
+  assert.equal(await page.locator('.release-divider').count(), 0);
+  assert.equal(await page.locator('.node').count(), 3);
 });
 
 test('issue details authorize a Codex start and recover the exact run without relaunching', { timeout: 40000 }, async (t) => {

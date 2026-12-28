@@ -55,10 +55,11 @@ releases across temporary lookup failures and restarts while GitHub still
 shows the same visible, linked merge. Older snapshots and snapshots where
 release data would exceed the size limit omit this field.
 
-Within a wave, release dividers group verified shipped changes by version.
-Open issues and issues with pending or unverified changes keep their main
-card under **Remaining work**. A shipped change can appear as a PR link in
-another group, while dependency lines always connect the main issue cards.
+The release timeline lists verified releases referenced by the board in publication
+order. It is not a complete catalog of every repository release. Waves show
+dependency scheduling, not chronological order; each card shows the release
+attribution of its linked pull requests. Unknown attribution does not imply a
+change was released after any other work.
 
 ## Run on a server
 

@@ -282,43 +282,16 @@ button {
   align-items: stretch;
   min-width: 0;
 }
-#tracker .release-groups {
-  display: grid;
-  gap: 9px;
-  min-width: 0;
-}
-#tracker .release-divider {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-inline: var(--channel) 6px;
-  min-width: 0;
-  overflow-wrap: anywhere;
+#tracker .release-timeline {
+  margin: 16px 0;
   color: var(--quiet);
   font-size: 12px;
-  font-weight: 600;
-}
-#tracker .release-divider::after {
-  content: '';
-  flex: 1 0 18px;
-  border-top: 2px solid var(--viz-series-5);
-}
-#tracker .release-divider a {
-  min-width: 0;
-  color: var(--viz-series-5);
-}
-#tracker .release-remaining::after {
-  border-color: var(--fine);
-}
-#tracker .release-reference {
-  align-content: center;
-  gap: 3px;
-  border: 1px solid var(--fine);
-  border-radius: 9px;
-  padding: 6px 9px;
   overflow-wrap: anywhere;
-  font-size: 12px;
 }
+#tracker .release-timeline h2 { font-size: 14px; margin: 0; }
+#tracker .release-timeline p { margin: 4px 0; }
+#tracker .release-timeline ol { margin: 4px 0; padding-left: 22px; }
+#tracker .release-timeline a { color: var(--viz-series-5); }
 #tracker .release-facts {
   display: flex;
   flex-wrap: wrap;
@@ -568,9 +541,6 @@ button {
     grid-template-columns: repeat(auto-fit, minmax(min(118px, 100%), 1fr));
     gap: 7px;
     margin: 0;
-  }
-  #tracker .release-divider {
-    margin-inline: 0;
   }
   #tracker .mini {
     display: block;
