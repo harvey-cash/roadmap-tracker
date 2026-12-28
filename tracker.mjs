@@ -35,6 +35,7 @@ const releaseStates = {
   unknown: 'Release unknown',
 };
 const glyphs = {
+  warning: 'M8 1.5 15 14H1ZM8 6v3m0 2.5v.1',
   todo: 'M5 8a3 3 0 1 0 6 0 3 3 0 1 0-6 0',
   doing: 'M8 2.5a5.5 5.5 0 1 1-5.5 5.5',
   pr: 'M4 4v8m8-1V6a2 2 0 0 0-2-2H8m2-2L8 4l2 2M2.5 4a1.5 1.5 0 1 0 3 0 1.5 1.5 0 1 0-3 0m8 8a1.5 1.5 0 1 0 3 0 1.5 1.5 0 1 0-3 0',
@@ -163,10 +164,40 @@ function save() {
 history.scrollRestoration = 'manual';
 window.addEventListener('pagehide', save);
 
+// Move only interactive cards. Keep release references, completion and saved
+// wave history tied to the dependency schedule.
+function boardRows(plan, attributions) {
+  const waves = plan.waves.map((cards) => ({
+    cards, wave: cards[0].wave, ...releaseGroups(cards, attributions),
+  }));
+  const current = waves.find(({ cards }) => !isWaveComplete(cards));
+  const held = releaseGroups(plan.unscheduled);
+  let moved = 0;
+  if (current) {
+    for (const row of [...waves, held]) {
+      if (row === current) continue;
+      row.remaining = row.remaining.filter((entry) => {
+        if (entry.issue.closed || entry.issue.status !== 'doing') return true;
+        moved++;
+        entry.issue.displayWave = current.wave;
+        current.remaining.push(entry);
+        return false;
+      });
+    }
+  }
+  return {
+    waves: waves.filter((row) => row.remaining.length || row.releases.length),
+    current, moved,
+    held: held.remaining,
+  };
+}
+
 function render(snapshot, waveLimit) {
-  const { waves, unscheduled, byId, outside } = schedule(
+  const plan = schedule(
     snapshot.issues, snapshot.external, waveLimit, snapshot.waveHistory,
   );
+  const { byId, outside } = plan;
+  const { waves, current, moved, held } = boardRows(plan, snapshot.releaseAttributions);
   const all = [...byId.values()];
   const reference = (id) => byId.get(id) || outside.get(id);
   const name = (item) =>
@@ -193,7 +224,8 @@ function render(snapshot, waveLimit) {
     'div',
     header,
     'count',
-    waves.length + ' waves · ' + all.length + ' issues · Max ' + waveLimit + ' per wave',
+    waves.length + ' waves · ' + all.length + ' issues · Max ' + waveLimit + ' per wave' +
+      (current && current.cards.length + moved > waveLimit ? ' + in-progress cards' : ''),
   );
 
   const counters = element('div', content, 'counters');
@@ -263,12 +295,13 @@ function render(snapshot, waveLimit) {
     return labels[issue.status];
   }
 
-  const currentWaveIndex = waves.findIndex((cards) => !isWaveComplete(cards));
-  function makeRow(cards, wave) {
+  const currentWaveIndex = waves.indexOf(current);
+  function makeRow(group) {
+    const { cards, wave, releases, remaining } = group;
     let divider;
-    if (cards === waves[currentWaveIndex]) divider = 'Current wave';
-    else if (currentWaveIndex >= 0 && cards === waves[currentWaveIndex + 1]) divider = 'Future waves';
-    else if (cards === waves[0]) divider = 'Past waves';
+    if (group === current) divider = 'Current wave';
+    else if (currentWaveIndex >= 0 && group === waves[currentWaveIndex + 1]) divider = 'Future waves';
+    else if (group === waves[0]) divider = 'Past waves';
     if (divider) element('h2', rows, 'wave-divider', divider);
 
     const row = element('div', rows, 'r');
@@ -305,7 +338,6 @@ function render(snapshot, waveLimit) {
     } else {
       element('span', heading, '', 'Held');
     }
-    const { releases, remaining } = releaseGroups(cards, wave ? snapshot.releaseAttributions : null);
     if (!releases.length) {
       makeTrack(body, remaining);
       return;
@@ -346,6 +378,7 @@ function render(snapshot, waveLimit) {
       const remaining = waiting.length - shown.length;
       if (remaining) shown.push(remaining + ' more');
       const blockerSummary = shown.length ? 'Blocked by ' + shown.join(' · ') : '';
+      const warning = waiting.length && issue.status === 'doing' ? 'In progress while blocked' : '';
       const pull = primaryPull(issue);
       const indicators = pull ? [
         ...(issue.open.length > 1 ? [['neutral', 'PR #' + pull.number]] : []),
@@ -374,7 +407,7 @@ function render(snapshot, waveLimit) {
         reason.textContent = state.reasons.filter((text) => !indicators.some(([, title]) => title === text)).join(' · ');
         btn.setAttribute('aria-label', [
           name(issue), issue.title, state.label, ...state.reasons, activityLabel(issue), owner(issue),
-          issueStateText(issue), blockerSummary, ...indicators.map(([, text]) => text), ...releaseFacts,
+          issueStateText(issue), warning, blockerSummary, ...indicators.map(([, text]) => text), ...releaseFacts,
         ].filter(Boolean).join('. '));
       };
       issue.updateStatus();
@@ -390,7 +423,16 @@ function render(snapshot, waveLimit) {
         for (const fact of releaseFacts) element('span', badges, '', fact);
       }
       if (!issue.wave || issue.cancelled) element('span', btn, 'warning', issueStateText(issue));
-      if (blockerSummary) element('span', btn, 'warning blockers', blockerSummary);
+      if (blockerSummary) {
+        const summary = element('span', btn, 'warning blockers');
+        if (warning) {
+          const alarm = icon(summary, 'warning');
+          alarm.setAttribute('role', 'img');
+          alarm.setAttribute('aria-label', warning);
+          alarm.title = warning;
+        }
+        summary.append(blockerSummary);
+      }
       const prerequisites = issue.after.filter((id) => !waiting.includes(id));
       const internal = prerequisites.filter((id) => byId.has(id));
       const external = prerequisites.filter((id) => outside.has(id));
@@ -426,11 +468,11 @@ function render(snapshot, waveLimit) {
     }
   }
 
-  waves.forEach((cards) => makeRow(cards, cards[0].wave));
-  if (unscheduled.length) {
+  waves.forEach(makeRow);
+  if (held.length) {
     element('p', rows, 'warning', 'Dependency cycles prevent scheduling the issues below.');
-    for (let i = 0; i < unscheduled.length; i += waveLimit)
-      makeRow(unscheduled.slice(i, i + waveLimit), null);
+    for (let i = 0; i < held.length; i += waveLimit)
+      makeRow({ releases: [], remaining: held.slice(i, i + waveLimit) });
   }
 
   updateCounters();
@@ -557,7 +599,7 @@ function render(snapshot, waveLimit) {
         'span',
         facts,
         '',
-        issue.wave ? 'Wave ' + issue.wave : issueStateText(issue),
+        issue.displayWave || issue.wave ? 'Wave ' + (issue.displayWave ?? issue.wave) : issueStateText(issue),
       );
       if (issue.pull && issue.status === 'done')
         link(facts, 'Merged PR #' + issue.pull.number, issue.pull.path);

@@ -42,8 +42,8 @@ export function routeDependencies(plot, wires, issues, svg) {
         const y = to.top - bounds.top - 5;
         const startX = from.left - bounds.left + from.width / 2;
         const startY = from.bottom - bounds.top;
-        // Long hops skirt intervening rows; adjacent rows share clear horizontal channels.
-        const direct = y - startY < 70;
+        // Use the side lane for long hops and in-progress cards beside or above their blockers.
+        const direct = y > startY && y - startY < 70;
         const turn = direct ? '' : ' H' + lane + ' V' + (y - 4);
         path = 'M' + startX + ' ' + startY + ' v6' + turn + ' H' + x + ' V' + y;
         tip = 'M' + x + ' ' + y + ' m-3 -1 3 5 3 -5Z';

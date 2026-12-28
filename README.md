@@ -72,6 +72,12 @@ define order. The optional `in-progress` and `human-review-required` labels
 mark work in progress and outstanding human approval. The tracker reads GitHub
 and leaves issue changes to GitHub.
 
+On refresh, open cards in the **In progress** state appear in the first
+incomplete wave, even if that puts it over the planned limit. A warning icon
+beside **Blocked by** flags active blockers. This display leaves the dependency
+schedule intact. Cards return to their scheduled position when they leave
+**In progress**.
+
 Pages refresh roughly once a minute. The server coalesces duplicate refreshes
 and allows two concurrent GitHub reads. Each read has a 40-second deadline and
 a limit of 200 children, 2,000 dependency edges and 50 GitHub calls. It retains

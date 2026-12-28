@@ -981,6 +981,7 @@ test('given a wide graph, review holds, external blockers and cycles, when sched
     }
   assert.deepEqual(result.byId.get('3').waiting.sort(), ['1', '80']);
   assert.deepEqual(result.byId.get('7').visible, ['3']);
+  assert.deepEqual(result.byId.get('4').waiting, ['5']);
   assert.deepEqual(
     result.unscheduled.map((card) => [card.id, !!card.cycle]),
     [
@@ -1954,6 +1955,15 @@ test('attention follows transitive approvals, external prerequisites and closed 
   assert.equal(counts(board).needs, 1);
   issues[1].reviewRequired = false;
   assert.deepEqual(counts(board), { ready: 1, active: 0, needs: 0 });
+
+  const completedCycle = [
+    issue(7, [8], { status: 'done', closed: true }),
+    issue(8, [7], { status: 'done', closed: true }),
+    issue(10, [7]),
+  ];
+  const downstream = schedule(completedCycle, []).byId.get('10');
+  assert.deepEqual(downstream.waiting, []);
+  assert.equal(attention(downstream).ready, false);
 });
 
 test('attention counts each issue once and separates authorized run outcomes from GitHub evidence', async () => {

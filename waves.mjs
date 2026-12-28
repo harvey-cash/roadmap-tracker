@@ -84,6 +84,10 @@ export function schedule(issues, external, waveLimit = maxIssuesPerWave.initial,
       }
     }
   }
+  const isBlocking = (id) => {
+    const dependency = byId.get(id) || outside.get(id);
+    return dependency?.status !== 'done' || dependency.reviewRequired;
+  };
   const { rows, unplaced } = placeWaves(byId, waveLimit, previous);
   const waves = rows.map(([wave, row]) =>
     row.map((id) => {
@@ -93,10 +97,7 @@ export function schedule(issues, external, waveLimit = maxIssuesPerWave.initial,
       );
       issue.visible = issue.parents.filter((parent) => !ancestorsOfParents.has(parent));
       issue.ancestors = new Set([...issue.after, ...ancestorsOfParents]);
-      issue.waiting = [...issue.ancestors].filter((parent) => {
-        const dependency = byId.get(parent) || outside.get(parent);
-        return dependency?.status !== 'done' || dependency.reviewRequired;
-      });
+      issue.waiting = [...issue.ancestors].filter(isBlocking);
       issue.ready =
         issue.status === 'todo' && !issue.cancelled && !issue.reviewRequired && !issue.waiting.length;
       issue.wave = wave;
@@ -107,20 +108,16 @@ export function schedule(issues, external, waveLimit = maxIssuesPerWave.initial,
   // Separate members of cycles from their downstream consumers.
   const unscheduled = [...unplaced].map((id) => {
     const issue = byId.get(id);
-    const visited = new Set();
-    const queue = [...issue.parents];
-    while (queue.length) {
-      const parent = queue.pop();
-      if (parent === issue.id) {
-        issue.cycle = true;
-        break;
-      }
-      if (!unplaced.has(parent) || visited.has(parent)) continue;
-      visited.add(parent);
-      queue.push(...byId.get(parent).parents);
+    // A cycle prevents placement even when its dependencies have finished.
+    // Iterating the growing set visits each prerequisite once, including external ones.
+    issue.ancestors = new Set(issue.after);
+    for (const parent of issue.ancestors) {
+      const dependency = byId.get(parent);
+      if (dependency) for (const ancestor of dependency.after) issue.ancestors.add(ancestor);
     }
+    if (issue.ancestors.delete(id)) issue.cycle = true;
     issue.visible = [];
-    issue.waiting = issue.parents.filter((parent) => unplaced.has(parent));
+    issue.waiting = [...issue.ancestors].filter(isBlocking);
     issue.ready = false;
     return issue;
   });
