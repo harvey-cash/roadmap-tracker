@@ -286,6 +286,9 @@ test('given related PRs and labels, when status is projected, then open stages a
   assert.equal(status(rawIssue(10), [], [pull('OPEN', true)]).open[0].stage, 'Draft');
   assert.equal(status(rawIssue(10), [], [pull('OPEN')]).open[0].ci, 'SUCCESS');
   assert.equal(status(rawIssue(10), [], [pull('OPEN')]).open[0].stage, 'In review');
+  const open = status(rawIssue(10), [], [{ ...pull('OPEN'), headRefOid: 'a'.repeat(40), baseRefName: 'main' }]).open[0];
+  assert.equal(open.head, 'a'.repeat(40));
+  assert.equal(open.base, 'main');
   assert.equal(status(rawIssue(10), ['human-review-required'], []).reviewRequired, true);
   assert.equal(status(rawIssue(10), [], [pull('MERGED')]).status, 'done');
   assert.equal(
@@ -933,6 +936,7 @@ test('GitHub operator authorization is optional and read-only by default', async
   assert.throws(() => authConfig({ ...options, TRACKER_GITHUB_AUTH_OPERATORS: '{"example/demo":["login"]}' }), /account IDs/);
   const origin = await start(t);
   assert.equal((await fetch(origin + '/')).status, 200);
+  assert.equal((await fetch(origin + '/pull-request-merges', { method: 'POST' })).status, 404);
   assert.deepEqual(
     await fetch(origin + '/github-auth/status').then((response) => response.json()),
     { available: false, login: null, authorized: false },
@@ -1006,10 +1010,32 @@ test('GitHub App user OAuth binds merge authorization to the browser, approved a
       ] });
     },
   });
-  const local = await start(t, { githubAuth: auth, host: 'tracker.example' });
+  const { repository } = mergeFixture();
+  let writes = 0;
+  let pendingVerification;
+  const local = await start(t, {
+    githubAuth: auth,
+    host: 'tracker.example',
+    mergePullRequests: true,
+    githubMergeFetch: async (url, options) => {
+      assert.equal(options.headers.Authorization, 'Bearer ' + appUserToken);
+      if (url === 'https://api.github.com/graphql') {
+        if (pendingVerification) {
+          pendingVerification.entered.resolve();
+          await pendingVerification.release.promise;
+        }
+        return Response.json({ data: { repository } });
+      }
+      assert.equal(url, mergeApi);
+      assert.equal(options.method, 'PUT');
+      assert.deepEqual(JSON.parse(options.body), { sha: mergeHead, merge_method: 'squash' });
+      writes++;
+      return Response.json({ merged: true, sha: mergeCommit });
+    },
+  });
   const request = (path, options = {}) => new Promise((resolve, reject) => {
     // Drive the service as a reverse proxy preserving the external HTTPS Host.
-    const client = http.request(local + '/github-auth/' + path, {
+    const client = http.request(local + (path.startsWith('/') ? path : '/github-auth/' + path), {
       ...options,
       headers: { Host: 'tracker.example', ...options.headers },
     }, async (response) => {
@@ -1023,7 +1049,7 @@ test('GitHub App user OAuth binds merge authorization to the browser, approved a
         reject(error);
       }
     });
-    client.on('error', reject).end();
+    client.on('error', reject).end(options.body);
   });
   const browserHeaders = { Origin: origin, 'Sec-Fetch-Site': 'same-origin' };
   const startLogin = (headers = browserHeaders) => request('start', { method: 'POST', headers });
@@ -1104,6 +1130,19 @@ test('GitHub App user OAuth binds merge authorization to the browser, approved a
   assert.deepEqual(await auth.authorizeMerge(mergeRequest, 'Example/Demo'), {
     userId: 42, login: 'approved-user', token: appUserToken,
   });
+  const mergeFrom = (cookie) => request('/pull-request-merges', {
+    method: 'POST',
+    headers: { ...browserHeaders, Cookie: cookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify(mergeDestination),
+  });
+  assert.equal((await mergeFrom('')).status, 403);
+  assert.equal(writes, 0);
+  const merged = await mergeFrom(session);
+  assert.equal(merged.status, 200);
+  assert.deepEqual(await merged.json(), {
+    status: 'merged', pullRequest: mergeDestination.pullRequest, head: mergeHead, mergeCommit,
+  });
+  assert.equal(writes, 1);
   assert.equal(await auth.authorizeMerge(mergeRequest, 'example/unlisted'), null);
   assert.equal(await auth.authorizeMerge({ ...mergeRequest, method: 'GET' }, 'example/demo'), null);
   assert.equal(await auth.authorizeMerge({ ...mergeRequest, headers: {
@@ -1117,9 +1156,21 @@ test('GitHub App user OAuth binds merge authorization to the browser, approved a
   contents = 'write';
   assert.equal((await request('sign-out', { method: 'POST', headers: { Cookie: session } })).status, 403);
   assert.equal((await (await getStatus(session)).json()).authorized, true);
-  const logout = await request('sign-out', { method: 'POST', headers: { ...browserHeaders, Cookie: session } });
-  assert.equal(logout.status, 200);
-  assert.equal(getCookie(logout, sessionName), sessionName + '=');
+  pendingVerification = { entered: Promise.withResolvers(), release: Promise.withResolvers() };
+  const pendingMerge = mergeFrom(session);
+  try {
+    await Promise.race([
+      pendingVerification.entered.promise,
+      pendingMerge.then(() => { throw Error('Merge returned before verification'); }),
+    ]);
+    const logout = await request('sign-out', { method: 'POST', headers: { ...browserHeaders, Cookie: session } });
+    assert.equal(logout.status, 200);
+    assert.equal(getCookie(logout, sessionName), sessionName + '=');
+  } finally {
+    pendingVerification.release.resolve();
+  }
+  assert.equal((await pendingMerge).status, 403);
+  assert.equal(writes, 1);
   assert.equal(await auth.authorizeMerge(mergeRequest, 'example/demo'), null);
 
   const expired = await login();
@@ -1176,4 +1227,165 @@ test('GitHub App user OAuth binds merge authorization to the browser, approved a
 
   const outOfTime = await withCallbackInFlight(() => { clock += 301000; });
   assert.deepEqual(outOfTime.headers.getSetCookie(), []);
+});
+
+const mergeHead = 'a'.repeat(40);
+const mergeCommit = 'c'.repeat(40);
+const mergeDestination = {
+  roadmap: 'https://github.com/example/demo/issues/285',
+  issue: 'https://github.com/example/demo/issues/10',
+  pullRequest: 'https://github.com/example/demo/pull/50',
+  head: mergeHead,
+};
+const mergeApi = 'https://api.github.com/repos/example/demo/pulls/50/merge';
+const mergeRepository = { nameWithOwner: 'example/demo', visibility: 'PUBLIC' };
+
+function mergeFixture() {
+  const candidate = {
+    number: 50, state: 'OPEN', isDraft: false, headRefOid: mergeHead, baseRefName: 'main',
+    baseRepository: mergeRepository, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN',
+    reviewDecision: null, mergeCommit: null,
+    statusCheckRollup: { state: 'SUCCESS', commit: { oid: mergeHead }, contexts: { totalCount: 2 } },
+    closingIssuesReferences: page([{
+      number: 10,
+      repository: mergeRepository,
+      parent: { number: 285, repository: mergeRepository },
+    }]),
+  };
+  const repository = {
+    ...mergeRepository, defaultBranchRef: { name: 'main' }, mergeCommitAllowed: false,
+    squashMergeAllowed: true, rebaseMergeAllowed: true, pullRequest: candidate,
+  };
+  return { candidate, repository };
+}
+
+test('server merge authorizes the exact registered roadmap issue and linked green pull request', async (t) => {
+  const { candidate, repository } = mergeFixture();
+  const authorization = { userId: 42, login: 'approved-user', token: 'ghu_merge_fixture' };
+  const headers = { 'Content-Type': 'application/json', Cookie: 'fixture-auth=ok' };
+  let current = true;
+  let verifyError = false;
+  let outcome = 200;
+  let pause;
+  const queries = [];
+  const mutations = [];
+  const origin = await start(t, {
+    mergePullRequests: true,
+    githubAuth: {
+      authorizeMerge: async (req, target) => {
+        assert.equal(target, 'example/demo');
+        assert.equal(req.method, 'POST');
+        return req.headers.cookie === headers.Cookie ? authorization : null;
+      },
+      isCurrentMergeSession: (_req, session) => session === authorization && current,
+    },
+    githubMergeFetch: async (url, options) => {
+      assert.equal(options.redirect, 'error');
+      assert.equal(options.headers.Authorization, 'Bearer ' + authorization.token);
+      assert.equal(options.headers['X-GitHub-Api-Version'], '2026-03-10');
+      if (url === 'https://api.github.com/graphql') {
+        const query = JSON.parse(options.body);
+        assert.match(query.query, /closingIssuesReferences/);
+        assert.deepEqual(query.variables, { owner: 'example', name: 'demo', number: 50, after: null });
+        assert.equal(options.method, 'POST');
+        queries.push(query);
+        if (verifyError) throw Error('private provider details');
+        return Response.json({ data: { repository } });
+      }
+      assert.equal(options.method, 'PUT');
+      assert.equal(url, mergeApi);
+      const body = JSON.parse(options.body);
+      assert.deepEqual(body, { sha: mergeHead, merge_method: 'squash' });
+      mutations.push(body);
+      if (pause) {
+        pause.entered.resolve();
+        await pause.release.promise;
+      }
+      if (outcome !== 200) return Response.json({ message: 'private provider details' }, { status: outcome });
+      candidate.state = 'MERGED';
+      candidate.mergeCommit = { oid: mergeCommit };
+      return Response.json({ merged: true, sha: mergeCommit, message: 'private provider details' });
+    },
+  });
+  const endpoint = origin + '/pull-request-merges';
+  const submit = async (body = mergeDestination, overrides = {}) => {
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: { ...headers, Origin: origin, ...overrides },
+      body: JSON.stringify(body),
+    });
+    const value = await response.text();
+    assert.doesNotMatch(value, /ghu_|private provider details/);
+    return [response.status, JSON.parse(value)];
+  };
+  const rejects = async (code, body, overrides) => {
+    const result = await submit(body, overrides);
+    assert.equal(result[1].code, code);
+    assert.ok(result[0] >= 400);
+  };
+
+  assert.equal((await fetch(endpoint)).status, 405);
+  await rejects('unauthorized', mergeDestination, { Origin: 'https://foreign.example' });
+  await rejects('unauthorized', mergeDestination, { 'Sec-Fetch-Site': 'same-site' });
+  await rejects('unauthorized', mergeDestination, { Cookie: '' });
+  await rejects('invalid_request', { ...mergeDestination, bypass: true });
+  await rejects('invalid_request', { ...mergeDestination, pullRequest: 'https://other.example/example/demo/pull/50' });
+  await rejects('not_linked', { ...mergeDestination, roadmap: 'https://github.com/example/demo/issues/555' });
+  assert.equal(queries.length, 0);
+  await rejects('not_linked', { ...mergeDestination, issue: 'https://github.com/example/demo/issues/11' });
+  await rejects('not_linked', { ...mergeDestination, roadmap: 'https://github.com/example/demo/issues/123' });
+  await rejects('stale_head', { ...mergeDestination, head: 'b'.repeat(40) });
+
+  const checkCases = [
+    ['unsupported_base', { baseRefName: 'release' }],
+    ['not_ready', { isDraft: true }],
+    ['not_ready', { state: 'CLOSED' }],
+    ['checks_not_green', { statusCheckRollup: null }],
+    ['checks_not_green', { statusCheckRollup: { ...candidate.statusCheckRollup, state: 'PENDING' } }],
+    ['checks_not_green', { statusCheckRollup: { ...candidate.statusCheckRollup, state: 'FAILURE' } }],
+    ['checks_not_green', { statusCheckRollup: { ...candidate.statusCheckRollup, commit: { oid: 'b'.repeat(40) } } }],
+    ['checks_not_green', { statusCheckRollup: { ...candidate.statusCheckRollup, contexts: { totalCount: 0 } } }],
+    ['merge_blocked', { mergeable: 'CONFLICTING' }],
+    ['merge_blocked', { mergeStateStatus: 'BEHIND' }],
+    ['merge_blocked', { reviewDecision: 'REVIEW_REQUIRED' }],
+    ['merge_blocked', { reviewDecision: 'CHANGES_REQUESTED' }],
+  ];
+  for (const [code, change] of checkCases) {
+    const original = { ...candidate };
+    Object.assign(candidate, change);
+    await rejects(code);
+    Object.assign(candidate, original);
+  }
+  current = false;
+  await rejects('unauthorized');
+  current = true;
+  verifyError = true;
+  await rejects('github_unavailable');
+  verifyError = false;
+  assert.equal(mutations.length, 0);
+
+  outcome = 405;
+  await rejects('merge_blocked');
+  outcome = 409;
+  await rejects('stale_head');
+  outcome = 502;
+  await rejects('merge_outcome_unknown');
+  outcome = 200;
+
+  pause = { entered: Promise.withResolvers(), release: Promise.withResolvers() };
+  const running = submit();
+  try {
+    await Promise.race([
+      pause.entered.promise,
+      running.then(() => { throw Error('Merge returned before calling GitHub'); }),
+    ]);
+    await rejects('merge_in_progress');
+    assert.equal(mutations.length, 4);
+  } finally {
+    pause.release.resolve();
+  }
+  const success = { pullRequest: mergeDestination.pullRequest, head: mergeHead, mergeCommit };
+  assert.deepEqual(await running, [200, { status: 'merged', ...success }]);
+  assert.deepEqual(await submit(), [200, { status: 'already_merged', ...success }]);
+  assert.equal(mutations.length, 4);
 });
