@@ -1295,8 +1295,9 @@ test('server merge authorizes the exact registered roadmap issue and linked gree
       assert.equal(options.method, 'PUT');
       assert.equal(url, mergeApi);
       const body = JSON.parse(options.body);
-      assert.deepEqual(body, { sha: mergeHead, merge_method: 'squash' });
       mutations.push(body);
+      if (body.merge_method !== 'squash')
+        return Response.json({ message: 'private provider details' }, { status: 405 });
       if (pause) {
         pause.entered.resolve();
         await pause.release.promise;
@@ -1364,16 +1365,23 @@ test('server merge authorizes the exact registered roadmap issue and linked gree
   verifyError = false;
   assert.equal(mutations.length, 0);
 
-  outcome = 405;
+  await rejects('invalid_request', { ...mergeDestination, mergeMethod: 'octopus' });
+  await rejects('merge_blocked', { ...mergeDestination, mergeMethod: 'merge' });
+  assert.equal(mutations.length, 0);
+
+  // Both methods are enabled in the repository, but the branch accepts squash only.
+  repository.mergeCommitAllowed = true;
   await rejects('merge_blocked');
+  assert.deepEqual(mutations, [{ sha: mergeHead, merge_method: 'merge' }]);
   outcome = 409;
-  await rejects('stale_head');
+  const squash = { ...mergeDestination, mergeMethod: 'squash' };
+  await rejects('stale_head', squash);
   outcome = 502;
-  await rejects('merge_outcome_unknown');
+  await rejects('merge_outcome_unknown', squash);
   outcome = 200;
 
   pause = { entered: Promise.withResolvers(), release: Promise.withResolvers() };
-  const running = submit();
+  const running = submit(squash);
   try {
     await Promise.race([
       pause.entered.promise,
@@ -1387,5 +1395,10 @@ test('server merge authorizes the exact registered roadmap issue and linked gree
   const success = { pullRequest: mergeDestination.pullRequest, head: mergeHead, mergeCommit };
   assert.deepEqual(await running, [200, { status: 'merged', ...success }]);
   assert.deepEqual(await submit(), [200, { status: 'already_merged', ...success }]);
-  assert.equal(mutations.length, 4);
+  assert.deepEqual(mutations, [
+    { sha: mergeHead, merge_method: 'merge' },
+    { sha: mergeHead, merge_method: 'squash' },
+    { sha: mergeHead, merge_method: 'squash' },
+    { sha: mergeHead, merge_method: 'squash' },
+  ]);
 });

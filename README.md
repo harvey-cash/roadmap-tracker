@@ -135,16 +135,22 @@ merge API. It supports direct merges into the repository's default branch.
 A same-origin `POST /pull-request-merges` request uses `application/json` and
 the operator's session cookie. Send the registered roadmap issue URL, the
 selected native sub-issue URL, the exact closing PR URL, and the expected
-PR head SHA from the board snapshot:
+PR head SHA from the board snapshot. Optionally include `mergeMethod`:
 
 ```json
 {
   "roadmap": "https://github.com/OWNER/REPO/issues/1",
   "issue": "https://github.com/OWNER/REPO/issues/12",
   "pullRequest": "https://github.com/OWNER/REPO/pull/34",
-  "head": "0123456789abcdef0123456789abcdef01234567"
+  "head": "0123456789abcdef0123456789abcdef01234567",
+  "mergeMethod": "squash"
 }
 ```
+
+Choose `merge`, `squash`, or `rebase`. If omitted, the server selects the
+first method enabled for the repository in that order. GitHub applies
+additional branch restrictions to the selected method. A rejection or
+uncertain response does not trigger a new write with a different method.
 
 The endpoint verifies the link, readiness, and default target branch using
 live GitHub metadata. GitHub's [merge endpoint](https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request)

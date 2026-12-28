@@ -1,6 +1,11 @@
 const { parseIssueUrl, parseRepositoryUrl } = require('./roadmaps.cjs');
 
 const api = 'https://api.github.com';
+const mergeMethods = new Map([
+  ['merge', 'mergeCommitAllowed'],
+  ['squash', 'squashMergeAllowed'],
+  ['rebase', 'rebaseMergeAllowed'],
+]);
 const oid = /^[a-f0-9]{40}$/i;
 const readinessQuery = `
   query($owner: String!, $name: String!, $number: Int!, $after: String) {
@@ -23,8 +28,12 @@ const readinessQuery = `
 `;
 
 function parseMergeRequest(body) {
-  if (!body || Object.keys(body).length !== 4 || typeof body.roadmap !== 'string' || typeof body.issue !== 'string' ||
+  if (!body || typeof body.roadmap !== 'string' || typeof body.issue !== 'string' ||
       typeof body.pullRequest !== 'string' || typeof body.head !== 'string' || !oid.test(body.head))
+    return null;
+  const hasMethod = Object.hasOwn(body, 'mergeMethod');
+  if (Object.keys(body).length !== (hasMethod ? 5 : 4) ||
+      (hasMethod && !mergeMethods.has(body.mergeMethod)))
     return null;
   const roadmap = parseIssueUrl(body.roadmap);
   const issue = parseIssueUrl(body.issue);
@@ -32,7 +41,11 @@ function parseMergeRequest(body) {
   const pull = match && parseRepositoryUrl(match[1]);
   if (!roadmap || !issue || !pull || Number(match[2]) > 2147483647) return null;
   const number = Number(match[2]);
-  return { roadmap, issue, pull: { ...pull, number, url: pull.url + '/pull/' + number }, head: body.head.toLowerCase() };
+  return {
+    roadmap, issue,
+    pull: { ...pull, number, url: pull.url + '/pull/' + number },
+    head: body.head.toLowerCase(), mergeMethod: body.mergeMethod,
+  };
 }
 
 function sameIssue(candidate, expected) {
@@ -85,7 +98,7 @@ function createPullRequestMerger(auth, request = fetch) {
   const active = new Set();
 
   return async (req, targets, canShare = () => true) => {
-    const { pull, head } = targets;
+    const { pull, head, mergeMethod } = targets;
     const authorization = await auth.authorizeMerge(req, pull.repository);
     if (!authorization) return unauthorized();
     if (active.has(pull.url))
@@ -126,10 +139,9 @@ function createPullRequestMerger(auth, request = fetch) {
       if (candidate.mergeable !== 'MERGEABLE' || candidate.mergeStateStatus !== 'CLEAN' ||
           ![null, 'APPROVED'].includes(candidate.reviewDecision))
         return failure(409, 'merge_blocked', 'GitHub reports that merge requirements are unmet.');
-      const method = repository.mergeCommitAllowed === true ? 'merge' :
-        repository.squashMergeAllowed === true ? 'squash' :
-          repository.rebaseMergeAllowed === true ? 'rebase' : null;
-      if (!method) return failure(409, 'merge_blocked', 'No supported merge method is enabled.');
+      const method = mergeMethod ?? [...mergeMethods.keys()].find((name) => repository[mergeMethods.get(name)] === true);
+      if (!method || repository[mergeMethods.get(method)] !== true)
+        return failure(409, 'merge_blocked', 'The requested merge method is unavailable in this repository.');
 
       try {
         const response = await request(api + '/repos/' + pull.repository + '/pulls/' + pull.number + '/merge', {
