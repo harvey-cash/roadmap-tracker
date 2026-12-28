@@ -557,6 +557,64 @@ test('release metadata cannot make an otherwise valid snapshot too large', async
   assert.equal(data.roadmap.issues[0].number, 1);
 });
 
+test('a board restart retains only verified release evidence for matching visible merged PRs', async (t) => {
+  const cacheDir = await fs.mkdtemp(join(tmpdir(), 'tracker-release-history-'));
+  t.after(() => fs.rm(cacheDir, { recursive: true, force: true }));
+  const repository = repo.nameWithOwner;
+  const release = {
+    repository, tag: 'v1.0.0', publishedAt: '2026-01-01T00:00:00Z',
+    url: 'https://github.com/example/demo/releases/tag/v1.0.0',
+  };
+  const newer = {
+    ...release, tag: 'v1.1.0', publishedAt: '2026-02-01T00:00:00Z',
+    url: 'https://github.com/example/demo/releases/tag/v1.1.0',
+  };
+  const merge = (number, state, extra = {}) => ({
+    repository, number, state, baseRepository: repository, mergeOid: 'a'.repeat(40), ...extra,
+  });
+
+  async function refreshBoard(releaseAttributions) {
+    const server = service({
+      roadmaps: [roadmapUrl(285)],
+      cacheDir,
+      read: async (target) => ({ ...snapshot(target, [issue(1), issue(2)]), releaseAttributions }),
+    });
+    await new Promise((resolve) => server.listen(0, 'localhost', resolve));
+    try {
+      const origin = 'http://localhost:' + server.address().port;
+      return await waitForSnapshot(origin, 285, (data) => data.roadmap && !data.refreshing);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  }
+
+  const original = Array.from({ length: 8 }, (_, i) => merge(i + 1, 'released', { release }));
+  await refreshBoard({ 1: original });
+  const data = await refreshBoard({
+    1: [
+      merge(1, 'unknown'),
+      merge(2, 'unknown', { mergeOid: 'b'.repeat(40) }),
+      merge(3, 'unknown', { mergeOid: undefined, baseRepository: undefined }),
+      merge(4, 'unmerged', { mergeOid: undefined, baseRepository: undefined }),
+      merge(5, 'released', { release: newer }),
+      merge(6, 'unreleased'),
+      merge(8, 'unknown', { baseRepository: 'example/other' }),
+    ],
+    2: [merge(7, 'unknown')],
+  });
+  const facts = data.roadmap.releaseAttributions;
+  assert.deepEqual(facts[1], [
+    original[0],
+    merge(2, 'unknown', { mergeOid: 'b'.repeat(40) }),
+    { repository, number: 3, state: 'unknown' },
+    { repository, number: 4, state: 'unmerged' },
+    merge(5, 'released', { release: newer }),
+    merge(6, 'unreleased'),
+    merge(8, 'unknown', { baseRepository: 'example/other' }),
+  ]);
+  assert.deepEqual(facts[2], [merge(7, 'unknown')]);
+});
+
 test('given incomplete, unstable or oversized responses, when read, then a full snapshot is rejected', async () => {
   const result = (subIssues) => ({ repository: { issue: { title: 'Fault', subIssues } } });
   await assert.rejects(

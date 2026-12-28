@@ -21,6 +21,12 @@ const checkStates = new Map([
   ['FAILURE', ['failure', 'Checks failed']],
   ['No checks', ['neutral', 'No checks']],
 ]);
+const releaseStates = {
+  released: 'Released',
+  unreleased: 'Merged · unreleased',
+  unmerged: 'Not merged',
+  unknown: 'Release unknown',
+};
 const glyphs = {
   todo: 'M5 8a3 3 0 1 0 6 0 3 3 0 1 0-6 0',
   doing: 'M8 2.5a5.5 5.5 0 1 1-5.5 5.5',
@@ -50,6 +56,51 @@ function link(parent, title, path) {
   anchor.target = '_blank';
   anchor.rel = 'noopener noreferrer';
   return anchor;
+}
+
+function releaseLink(parent, title, path, identity) {
+  const anchor = link(parent, title, path);
+  anchor.dataset.releaseFocus = JSON.stringify(identity);
+  return anchor;
+}
+
+function releaseOrder(a, b) {
+  return Date.parse(a.release.publishedAt) - Date.parse(b.release.publishedAt) ||
+    a.release.repository.localeCompare(b.release.repository) ||
+    a.release.tag.localeCompare(b.release.tag);
+}
+
+function issueChangeName(issue, change) {
+  return issue.path.toLowerCase().startsWith('/' + change.repository + '/issues/')
+    ? 'PR #' + change.number
+    : 'PR ' + change.repository + '#' + change.number;
+}
+
+function releaseGroups(issues, attributions) {
+  const groups = new Map();
+  const remaining = [];
+  for (const issue of issues) {
+    const shipped = new Map();
+    const pending = [];
+    for (const change of attributions?.[issue.id] ?? []) {
+      if (change.state !== 'released' || !change.release) {
+        pending.push(change);
+        continue;
+      }
+      const { release } = change;
+      const key = release.repository + '@' + release.tag;
+      if (!groups.has(key)) groups.set(key, { release, entries: [] });
+      const group = groups.get(key);
+      if (!shipped.has(group)) shipped.set(group, []);
+      shipped.get(group).push(change);
+    }
+    // Keep one interactive card per issue. An open or partially shipped issue stays with the remaining work.
+    const primary = issue.closed && !pending.length ? [...shipped.keys()].sort(releaseOrder).at(-1) : null;
+    if (!primary) remaining.push({ issue, changes: pending });
+    for (const [group, changes] of shipped)
+      group.entries.push({ issue, changes, reference: group !== primary });
+  }
+  return { releases: [...groups.values()].sort(releaseOrder), remaining };
 }
 
 function icon(parent, key) {
@@ -104,6 +155,7 @@ function render(snapshot, waveLimit) {
   const beforeFocus = document.activeElement;
   const focusedIssue = beforeFocus?.dataset.issue;
   const focusedDetail = beforeFocus?.id === 'detail-link' || beforeFocus?.id === 'detail-close';
+  const focusedRelease = beforeFocus?.dataset.releaseFocus;
   const top = content.childElementCount ? scrollY : saved().y;
   content.replaceChildren();
 
@@ -208,8 +260,39 @@ function render(snapshot, waveLimit) {
     } else {
       element('span', heading, '', 'Held');
     }
-    const track = element('div', row, 'track');
-    cards.forEach((issue) => {
+    const { releases, remaining } = releaseGroups(cards, wave ? snapshot.releaseAttributions : null);
+    if (!releases.length) {
+      makeTrack(row, remaining);
+      return;
+    }
+    const groups = element('div', row, 'release-groups');
+    for (const { release, entries } of releases) {
+      const heading = element('h3', groups, 'release-divider');
+      const identity = [wave, release.repository, release.tag];
+      releaseLink(heading, 'Release ' + release.tag + ' · ' + release.repository,
+        '/' + release.repository + '/releases/tag/' + encodeURIComponent(release.tag),
+        ['divider', ...identity]);
+      makeTrack(groups, entries, identity);
+    }
+    if (remaining.length) {
+      element('h3', groups, 'release-divider release-remaining', 'Remaining work');
+      makeTrack(groups, remaining);
+    }
+  }
+
+  function makeTrack(parent, entries, releaseIdentity) {
+    const track = element('div', parent, 'track');
+    for (const { issue, changes, reference: releaseReference } of entries) {
+      if (releaseReference) {
+        const outer = element('div', track, 'item release-reference');
+        releaseLink(outer, name(issue) + ' · ' + issue.title, issue.path,
+          ['issue', ...releaseIdentity, issue.id]);
+        for (const change of changes)
+          releaseLink(outer, issueChangeName(issue, change) + ' · Released',
+            '/' + change.repository + '/pull/' + change.number,
+            ['pull', ...releaseIdentity, issue.id, change.repository, change.number]);
+        continue;
+      }
       const waiting = blockers(issue);
       const shown = waiting.slice(0, 3).map((id) => {
         const dependency = reference(id);
@@ -223,6 +306,8 @@ function render(snapshot, waveLimit) {
         pull.stage === 'Draft' ? ['neutral', 'Draft'] : ['success', 'Ready'],
         checkStates.get(pull.ci) ?? ['neutral', pull.ci ? 'Checks unknown' : 'No checks'],
       ] : [];
+      const releaseFacts = changes.map((change) =>
+        issueChangeName(issue, change) + ' · ' + releaseStates[change.state]);
       const outer = element('div', track, 'item' + (issue.ready ? ' readyNode' : ''));
       const btn = element('button', outer, 'node');
       btn.type = 'button';
@@ -234,7 +319,7 @@ function render(snapshot, waveLimit) {
         'aria-label',
         [
           name(issue), issue.title, labels[issue.status], owner(issue), issueStateText(issue),
-          blockerSummary, ...indicators.map(([, text]) => text),
+          blockerSummary, ...indicators.map(([, text]) => text), ...releaseFacts,
         ].filter(Boolean).join('. '),
       );
       const meta = element('span', btn, 'meta');
@@ -250,6 +335,10 @@ function render(snapshot, waveLimit) {
           const badge = element('span', badges, 'pr-indicator', text);
           badge.dataset.tone = tone;
         }
+      }
+      if (releaseFacts.length) {
+        const badges = element('span', btn, 'release-facts');
+        for (const fact of releaseFacts) element('span', badges, '', fact);
       }
       if (!issue.wave || issue.cancelled) element('span', btn, 'warning', issueStateText(issue));
       if (blockerSummary) element('span', btn, 'warning blockers', blockerSummary);
@@ -285,7 +374,7 @@ function render(snapshot, waveLimit) {
       btn.addEventListener('blur', () => showHover(null));
       issue.btn = btn;
       issue.outer = outer;
-    });
+    }
   }
 
   waves.forEach((cards) => makeRow(cards, cards[0].wave));
@@ -404,6 +493,17 @@ function render(snapshot, waveLimit) {
         link(row, 'PR #' + pull.number, pull.path);
         element('span', row, '', pull.stage + ' · CI ' + pull.ci);
       }
+      const changes = snapshot.releaseAttributions?.[issue.id] ?? [];
+      if (changes.length) {
+        element('h4', info, 'release-detail', 'Release status');
+        for (const change of changes) {
+          const row = element('div', info, 'facts');
+          releaseLink(row, issueChangeName(issue, change), '/' + change.repository + '/pull/' + change.number,
+            ['detail', issue.id, change.repository, change.number]);
+          element('span', row, '',
+            change.release ? 'Released in ' + change.release.tag : releaseStates[change.state]);
+        }
+      }
       if (issue.labels.length) element('p', info, '', 'Labels · ' + issue.labels.join(', '));
       if (!issue.closed && !issue.cancelled)
         addCodexAction(info, element, issueLink.href, 'https://github.com' + snapshot.path, position);
@@ -453,10 +553,10 @@ function render(snapshot, waveLimit) {
       return;
     }
     const bounds = plot.getBoundingClientRect();
-    const tracks = new Map([...rows.querySelectorAll('.track')].map((track) => [
-      track, track.getBoundingClientRect(),
+    const tracks = new Map([...rows.querySelectorAll('.track')].map((track, index) => [
+      track, { index, box: track.getBoundingClientRect() },
     ]));
-    const track = tracks.values().next().value;
+    const track = tracks.values().next().value?.box;
     if (!track) return;
     const boxes = new Map(all.map((issue) => [issue.id, issue.btn.getBoundingClientRect()]));
     const leftLane = track.left - bounds.left;
@@ -479,7 +579,7 @@ function render(snapshot, waveLimit) {
         const middle = (startY + y) / 2;
         let path = 'M' + startX + ' ' + startY + ' V' + middle + ' H' + x + ' V' + y;
         // Use the side lanes when another card row lies between the endpoints.
-        if (issue.wave - parent.wave > 1 || from.bottom < fromTrack.bottom || to.top > toTrack.top) {
+        if (toTrack.index - fromTrack.index > 1 || from.bottom < fromTrack.box.bottom || to.top > toTrack.box.top) {
           const laneOffset = ((issue.number + parent.number) % 4) * 3;
           const lane =
             startX + x < leftLane + rightLane ? leftLane - 3 - laneOffset : rightLane + laneOffset;
@@ -518,7 +618,9 @@ function render(snapshot, waveLimit) {
   const restoreFocus =
     focusedDetail && selected
       ? document.getElementById(beforeFocus.id)
-      : byId.get(focusedIssue)?.btn;
+      : focusedRelease
+        ? [...content.querySelectorAll('[data-release-focus]')].find((link) => link.dataset.releaseFocus === focusedRelease)
+        : byId.get(focusedIssue)?.btn;
   restoreFocus?.focus({ preventScroll: true });
   if (Number.isFinite(top)) scrollTo(0, top);
 }
