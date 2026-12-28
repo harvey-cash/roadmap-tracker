@@ -63,23 +63,41 @@ async function waitForSnapshot(origin, number, predicate) {
   throw Error('Snapshot did not settle');
 }
 
+function codexRequest(path, { via, headers, method = 'GET', body }) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ ...via, path, headers, method, agent: false }, async (response) => {
+      try {
+        const chunks = [];
+        for await (const chunk of response) chunks.push(chunk);
+        resolve(new Response(chunks.length ? Buffer.concat(chunks) : null, { status: response.statusCode }));
+      } catch (error) {
+        reject(error);
+      }
+    });
+    req.on('error', reject);
+    req.end(body);
+  });
+}
+
 test('Codex starts require authorized issue identity and converge on one active run', async (t) => {
-  const dir = await fs.mkdtemp(join(tmpdir(), 'tracker-codex-'));
+  const dir = await fs.mkdtemp(join(await fs.realpath(tmpdir()), 'tracker-codex-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
-  const token = 'local-fixture-' + 'x'.repeat(32);
+  const socketPath = join(dir, 'serve.sock');
+  const host = 'tracker.example:9447';
+  const login = 'operator@example.com';
   t.mock.property(process, 'env', { ...process.env, TRACKER_TEST_PRIVATE_SETTING: 'test-only-secret' });
   const children = [];
   const commands = [];
   let lookupCount = 0;
   const entered = Promise.withResolvers();
   const unblock = Promise.withResolvers();
-  const options = {
-    cacheDir: dir,
+  const server = service({
+    cacheDir: dir, host, roadmaps: [285, 282].map(roadmapUrl),
     read: async (roadmap) => snapshot(roadmap, roadmap.number === 285 && roadmap.repository === 'example/demo'
-      ? [rawIssue(11), { ...rawIssue(14), closed: true }]
+      ? [11, 12, 13, 14, 15].map(rawIssue).concat({ ...rawIssue(16), closed: true })
       : []),
     codex: {
-      token, executable: process.execPath,
+      tailscale: { socketPath, users: [login] }, executable: process.execPath,
       repositories: { 'example/demo': { checkout: dir, base: 'main' } },
     },
     lookupIssue: async ({ repository, number }) => {
@@ -111,7 +129,6 @@ test('Codex starts require authorized issue identity and converge on one active 
       startProcess: (command, args, spawnOptions) => {
         assert.equal(command, process.execPath);
         assert.equal(spawnOptions.stdio, 'ignore');
-        assert.equal(spawnOptions.env.TRACKER_CODEX_TOKEN, undefined);
         assert.equal(spawnOptions.env.TRACKER_TEST_PRIVATE_SETTING, undefined);
         const [mode, approval, cd, worktree, prompt] = args;
         assert.deepEqual([mode, approval, cd], ['exec', '--approve-for-me', '--cd']);
@@ -127,30 +144,39 @@ test('Codex starts require authorized issue identity and converge on one active 
         return child;
       },
     },
+  });
+  await server.listenTailscale();
+  await new Promise((resolve) => server.listen(0, 'localhost', resolve));
+  t.after(() => new Promise((resolve) => {
+    server.close(resolve);
+    server.closeAllConnections();
+  }));
+  const origin = 'http://localhost:' + server.address().port;
+  const endpoint = '/codex-runs' + query(285);
+  const headers = {
+    Host: 'localhost', Origin: 'https://' + host, 'Content-Type': 'application/json',
+    'X-Forwarded-Host': host, 'X-Forwarded-Proto': 'https', 'Tailscale-User-Login': login,
   };
-  const origin = await start(t, options);
-  const headers = { Origin: origin, Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' };
-  const submit = (issue, overrides = {}, extra = {}) => fetch(origin + '/codex-runs', {
-    method: 'POST', headers: { ...headers, ...overrides }, body: JSON.stringify({ issue, ...extra }),
+  const submit = (issue, overrides = {}, extra = {}) => codexRequest(endpoint, {
+    method: 'POST', via: { socketPath }, headers: { ...headers, ...overrides },
+    body: JSON.stringify({ issue, ...extra }),
   });
-  const status = (id) => fetch(origin + '/codex-runs/' + id, { headers });
+  const status = (id) => codexRequest('/codex-runs/' + id, { via: { socketPath }, headers });
   const issue = 'https://github.com/example/demo/issues/11';
-  const boardStatus = (url, authHeaders, number = 285) => fetch(
-    origin + '/codex-runs' + query(number) + '&issue=' + encodeURIComponent(url),
-    { headers: authHeaders },
+  const boardStatus = (url, authHeaders = headers, number = 285) => codexRequest(
+    '/codex-runs' + query(number) + '&issue=' + encodeURIComponent(url),
+    { via: { socketPath }, headers: authHeaders },
   );
-  const boardSubmit = (url) => fetch(origin + '/codex-runs' + query(285), {
-    method: 'POST', headers, body: JSON.stringify({ issue: url }),
-  });
+  const anonymous = { ...headers };
+  delete anonymous['Tailscale-User-Login'];
   await waitForSnapshot(origin, 285, (data) => Boolean(data.roadmap));
-  assert.deepEqual(await (await boardStatus(issue)).json(), { available: true });
-  assert.deepEqual(await (await boardStatus(issue, headers)).json(), { available: true, run: null });
+  assert.deepEqual(await (await boardStatus(issue, anonymous)).json(), { available: false });
+  assert.deepEqual(await (await boardStatus(issue)).json(), { available: true, authMode: 'tailscale', run: null });
   assert.deepEqual(await (await boardStatus(issue, headers, 282)).json(), { available: false });
-  assert.equal((await boardStatus(issue, { Authorization: 'Bearer ' + 'a'.repeat(32) })).status, 403);
-  assert.equal((await boardStatus(issue, { 'Sec-Fetch-Site': 'cross-site' })).status, 403);
-  assert.deepEqual(await (await boardStatus(issue.replace(/11$/, '14'), headers)).json(), { available: false });
-  assert.equal((await boardSubmit(issue.replace(/11$/, '99'))).status, 404);
-  assert.equal((await submit(issue, { Authorization: '' })).status, 403);
+  assert.equal((await boardStatus(issue, { ...headers, 'Sec-Fetch-Site': 'cross-site' })).status, 403);
+  assert.deepEqual(await (await boardStatus(issue.replace(/11$/, '16'))).json(), { available: false });
+  assert.equal((await submit(issue.replace(/11$/, '99'))).status, 404);
+  assert.equal((await submit(issue, { 'Tailscale-User-Login': '' })).status, 403);
   assert.equal((await submit(issue, { Origin: 'https://example.net' })).status, 403);
   assert.equal((await submit(issue, { 'Sec-Fetch-Site': 'cross-site' })).status, 403);
   assert.equal((await submit(issue, {}, { checkout: '/tmp/elsewhere' })).status, 400);
@@ -158,7 +184,7 @@ test('Codex starts require authorized issue identity and converge on one active 
   assert.equal(lookupCount, 0);
   assert.deepEqual(commands, []);
 
-  const firstRequest = boardSubmit(issue);
+  const firstRequest = submit(issue);
   let starting;
   try {
     await Promise.race([entered.promise, firstRequest.then(() => assert.fail('Start did not enter the launcher'))]);
@@ -166,8 +192,8 @@ test('Codex starts require authorized issue identity and converge on one active 
     assert.equal(duplicate.status, 200);
     starting = await duplicate.json();
     assert.equal(starting.status, 'starting');
-    assert.deepEqual(await (await boardStatus(issue)).json(), { available: true });
-    assert.deepEqual(await (await boardStatus(issue, headers)).json(), { available: true, run: starting });
+    assert.deepEqual(await (await boardStatus(issue, anonymous)).json(), { available: false });
+    assert.deepEqual(await (await boardStatus(issue)).json(), { available: true, authMode: 'tailscale', run: starting });
   } finally {
     unblock.resolve();
   }
@@ -189,8 +215,8 @@ test('Codex starts require authorized issue identity and converge on one active 
   assert.equal((await fetch(origin + '/codex-runs/' + running.id)).status, 403);
   children[0].emit('close', 0);
   assert.equal((await (await status(running.id)).json()).status, 'completed');
-  assert.deepEqual(await (await boardStatus(issue, headers)).json(),
-    { available: true, run: { ...running, status: 'completed' } });
+  assert.deepEqual(await (await boardStatus(issue)).json(),
+    { available: true, authMode: 'tailscale', run: { ...running, status: 'completed' } });
 
   const issueUrl = (number) => issue.replace(/11$/, String(number));
   assert.equal((await submit(issueUrl(12))).status, 404);
@@ -230,7 +256,7 @@ test('Codex Tailscale authorization requires the private Serve socket, exact log
   const codex = readLauncherConfig(env);
   const roadmaps = [roadmapUrl(285)];
   assert.deepEqual(codex.tailscale, { socketPath, users: [user, 'coworker@example.com'] });
-  assert.throws(() => service({ roadmaps, host, codex: { ...codex, token } }), /either Codex Tailscale authorization/);
+  assert.throws(() => service({ roadmaps, host, codex: { ...codex, tailscale: undefined } }), /TAILSCALE_SOCKET/);
   assert.throws(() => service({ roadmaps, codex }), /TRACKER_HOST/);
   assert.throws(() => service({ roadmaps, host, codex: { ...codex, tailscale: { socketPath, users: [] } } }), /TAILSCALE_USERS/);
   assert.throws(() => service({ roadmaps, host, codex: { ...codex, tailscale: { socketPath: 'serve.sock', users: [user] } } }), /TAILSCALE_SOCKET/);
@@ -238,6 +264,7 @@ test('Codex Tailscale authorization requires the private Serve socket, exact log
   let lookups = 0;
   const server = service({
     host, codex, cacheDir: dir, roadmaps,
+    codexRuntime: { git: () => assert.fail('Git must not run without an executable') },
     read: async (roadmap) => snapshot(roadmap, [rawIssue(11)]),
     lookupIssue: async ({ repository, number }) => {
       lookups++;
@@ -268,20 +295,12 @@ test('Codex Tailscale authorization requires the private Serve socket, exact log
   const issue = 'https://github.com/example/demo/issues/11';
   const endpoint = '/codex-runs' + query(285);
   const byIssue = endpoint + '&issue=' + encodeURIComponent(issue);
-  function request(path, { via = { socketPath }, headers = authenticated, method = 'GET' } = {}) {
-    return new Promise((resolve, reject) => {
-      const req = http.request({ ...via, path, headers, method, agent: false }, async (response) => {
-        try {
-          const body = [];
-          for await (const chunk of response) body.push(chunk);
-          resolve([response.statusCode, body.length ? JSON.parse(Buffer.concat(body).toString()) : null]);
-        } catch (error) {
-          reject(error);
-        }
-      });
-      req.on('error', reject);
-      req.end(method === 'POST' ? JSON.stringify({ issue }) : undefined);
+  async function request(path, { via = { socketPath }, headers = authenticated, method = 'GET' } = {}) {
+    const response = await codexRequest(path, {
+      via, headers, method,
+      body: method === 'POST' ? JSON.stringify({ issue }) : undefined,
     });
+    return [response.status, response.body ? await response.json() : null];
   }
   assert.deepEqual(await request(byIssue), [200, { available: true, authMode: 'tailscale', run: null }]);
   const tcp = { hostname: 'localhost', port };
@@ -316,36 +335,23 @@ test('Codex Tailscale authorization requires the private Serve socket, exact log
   assert.equal((await request('/codex-runs', { method: 'POST' }))[0], 404);
   assert.equal(lookups, 0);
   assert.equal((await request('/codex-runs/unknown'))[0], 404);
-  assert.equal((await request(endpoint, { method: 'POST' }))[0], 503);
+  assert.deepEqual(await request(endpoint, { method: 'POST' }).then(([status, data]) =>
+    [status, data.status, data.error]), [503, 'failed', 'Could not start Codex. Check the configured executable and service.']);
   assert.equal(lookups, 1);
 });
 
-test('Codex endpoints are disabled by default and report a missing executable before Git work', async (t) => {
+test('Codex launcher stays disabled without Tailscale settings even with retired configuration', async (t) => {
   const dir = await fs.mkdtemp(join(tmpdir(), 'tracker-codex-disabled-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
-  const disabled = await start(t, { cacheDir: dir });
-  assert.equal((await fetch(disabled + '/codex-runs', { method: 'POST' })).status, 404);
-  const token = 'y'.repeat(32);
-  const origin = await start(t, {
-    cacheDir: dir,
-    codex: {
-      token, executable: join(dir, 'missing-codex'),
-      repositories: { 'example/demo': { checkout: dir, base: 'main' } },
-    },
-    lookupIssue: async () => ({
-      nameWithOwner: 'example/demo', visibility: 'PUBLIC',
-      issueOrPullRequest: { __typename: 'Issue', number: 11, state: 'OPEN' },
-    }),
-    codexRuntime: { git: () => assert.fail('Git must not run without an executable') },
+  assert.equal(readLauncherConfig({}), undefined);
+  const codex = readLauncherConfig({
+    TRACKER_CODEX_TOKEN: 'fixture-' + 'x'.repeat(32),
+    TRACKER_CODEX_REPOSITORIES: JSON.stringify({ 'example/demo': { checkout: dir, base: 'main' } }),
   });
-  const response = await fetch(origin + '/codex-runs', {
-    method: 'POST',
-    headers: { Origin: origin, Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ issue: 'https://github.com/example/demo/issues/11' }),
-  });
-  assert.equal(response.status, 503);
-  assert.match((await response.json()).error, /Could not start Codex/);
-  assert.deepEqual(await fs.readdir(dir), []);
+  assert.equal(codex, undefined);
+  const origin = await start(t, { cacheDir: dir, codex, read: async (roadmap) => snapshot(roadmap) });
+  assert.equal((await fetch(origin + '/codex-runs', { method: 'POST' })).status, 404);
+  assert.ok(await waitForSnapshot(origin, 285, (data) => Boolean(data.roadmap)));
 });
 
 test('given adversarial issue parameters, when parsed, then only bounded canonical IDs pass', () => {

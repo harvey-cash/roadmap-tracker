@@ -114,7 +114,7 @@ function service({
     repo?.nameWithOwner?.toLowerCase() === requested.repository && canShare(repo);
   const merge = mergePullRequests && githubAuth ? createPullRequestMerger(githubAuth, githubMergeFetch) : null;
   const launcher = openCodexLauncher(codex, { lookupIssue, cacheDir, ...codexRuntime });
-  const tailscale = codex?.tailscale && createTailscaleIngress(codex.tailscale, host, handleRequest);
+  const tailscale = codex && createTailscaleIngress(codex.tailscale ?? {}, host, handleRequest);
   const registryFile = join(cacheDir, 'roadmaps.json');
   const registrations = loadRegistrations(registryFile);
   const settings = openSettings(join(cacheDir, 'settings.json'));
@@ -242,30 +242,23 @@ function service({
 
   async function codexResponse(req, { pathname, searchParams }, tailscaleAuthorized) {
     if (!launcher) return [404, { error: 'Codex launching is disabled.' }];
-    const authorized = tailscale ? tailscaleAuthorized : launcher.authorize(req.headers.authorization);
-    if (req.headers['sec-fetch-site'] === 'cross-site' ||
-        (tailscale && req.headers['sec-fetch-site'] === 'same-site'))
+    if (['cross-site', 'same-site'].includes(req.headers['sec-fetch-site']))
       return [403, { error: 'Codex launching requires operator authorization.' }];
     if (req.method === 'GET' && pathname === '/codex-runs') {
       const issues = searchParams.getAll('issue');
       const issue = issues.length === 1 && parseIssueUrl(issues[0]);
-      const available = Boolean(issue && codexBoardIssue(searchParams, issue));
-      if (tailscale) {
-        if (!authorized || !available) return [200, { available: false }];
-        return [200, { available, authMode: 'tailscale', run: launcher.forIssue(issue.url) ?? null }];
-      }
-      if (!req.headers.authorization || !available) return [200, { available }];
-      if (!authorized) return [403, { available, error: 'Codex operator token was not accepted.' }];
-      return [200, { available, run: launcher.forIssue(issue.url) ?? null }];
+      if (!tailscaleAuthorized || !issue || !codexBoardIssue(searchParams, issue))
+        return [200, { available: false }];
+      return [200, { available: true, authMode: 'tailscale', run: launcher.forIssue(issue.url) ?? null }];
     }
-    if (!authorized) return [403, { error: 'Codex launching requires operator authorization.' }];
+    if (!tailscaleAuthorized) return [403, { error: 'Codex launching requires operator authorization.' }];
     if (req.method === 'GET' && pathname.startsWith('/codex-runs/')) {
       const run = launcher.get(pathname.slice('/codex-runs/'.length));
       return run ? [200, run] : [404, { error: 'Codex run unavailable.' }];
     }
     if (req.method !== 'POST' || pathname !== '/codex-runs')
       return [405, { error: 'Unsupported Codex launcher request.' }];
-    if (!sameOrigin(req) || (tailscale && req.headers.origin !== 'https://' + host))
+    if (!sameOrigin(req) || req.headers.origin !== 'https://' + host)
       return [403, { error: 'Send Codex starts from the tracker origin.' }];
     if (req.headers['content-type'] !== 'application/json')
       return [415, { error: 'Send the issue URL as JSON.' }];
@@ -274,7 +267,7 @@ function service({
     const issue = data && typeof data.issue === 'string' && Object.keys(data).length === 1 &&
       parseIssueUrl(data.issue.trim());
     if (!issue) return [400, { error: 'Send a GitHub issue URL.' }];
-    if ((tailscale || searchParams.has('roadmap')) && !codexBoardIssue(searchParams, issue))
+    if (!codexBoardIssue(searchParams, issue))
       return [404, { error: 'Codex is unavailable for this roadmap issue.' }];
     return launcher.start(issue, canShareRequestedRepository);
   }
