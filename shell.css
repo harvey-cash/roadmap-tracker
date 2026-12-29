@@ -229,8 +229,7 @@
   color: var(--text);
 }
 
-#sync.busy::before, #save-roadmap:disabled::before, #browse-repository:disabled::before,
-#merge-form:has(#cancel-merge:disabled) #confirm-merge::before {
+#sync.busy::before, #save-roadmap:disabled::before, #browse-repository:disabled::before {
   content: '';
   display: inline-block;
   height: 9px;
@@ -247,7 +246,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  #sync.busy::before, #save-roadmap:disabled::before, #browse-repository:disabled::before,
-  #merge-form:has(#cancel-merge:disabled) #confirm-merge::before { animation: none; }
+  #sync.busy::before, #save-roadmap:disabled::before, #browse-repository:disabled::before { animation: none; }
   #roadmaps a { transition: none; }
 }

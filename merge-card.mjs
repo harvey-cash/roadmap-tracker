@@ -1,3 +1,5 @@
+import { action } from './actions.mjs';
+
 const mergePath = '/pull-request-merges';
 const changed = new Set([
   'stale_head', 'stale_base', 'not_ready', 'checks_not_green', 'merge_blocked', 'merge_outcome_unknown', 'unsupported_base',
@@ -31,6 +33,8 @@ export function createMergeActions(refresh, requestSettings, checkAuth) {
   const submit = document.getElementById('confirm-merge');
   const cancel = document.getElementById('cancel-merge');
   const status = document.getElementById('merge-status');
+  action(submit, 'merge', 'primary');
+  action(cancel, 'cancel');
   const merged = new Set();
   let selection;
   let busy = false;
@@ -47,8 +51,8 @@ export function createMergeActions(refresh, requestSettings, checkAuth) {
     const details = document.createElement('div');
     const dismiss = document.createElement('button');
     dismiss.type = 'button';
-    dismiss.className = 'close';
     dismiss.textContent = 'Dismiss';
+    action(dismiss, 'cancel');
     dismiss.addEventListener('click', () => result.remove());
     result.append(message, details, dismiss);
     status.prepend(result);
@@ -67,12 +71,14 @@ export function createMergeActions(refresh, requestSettings, checkAuth) {
       const retry = document.createElement('button');
       const warning = document.createElement('span');
       retry.type = 'button';
-      retry.className = 'close';
       retry.textContent = 'Retry cleanup';
+      action(retry, 'refresh', 'destructive');
       retry.addEventListener('click', async () => {
         retry.disabled = dismiss.disabled = true;
+        retry.ariaBusy = 'true';
         warning.textContent = ' Retrying…';
         const response = await requestMerge(mergePath + '/cleanup', { cleanupId });
+        retry.ariaBusy = 'false';
         dismiss.disabled = false;
         if (response.ok && response.data.cleanup) showCleanup(response.data);
         else {
@@ -95,6 +101,7 @@ export function createMergeActions(refresh, requestSettings, checkAuth) {
     error.textContent = '';
     cleanup.checked = false;
     submit.disabled = cleanup.disabled = true;
+    submit.ariaBusy = 'true';
     dialog.showModal();
     dialog.addEventListener('close', () => {
       if (!trigger.isConnected) document.getElementById('detail-link')?.focus({ preventScroll: true });
@@ -104,6 +111,7 @@ export function createMergeActions(refresh, requestSettings, checkAuth) {
     if (current !== selection || !dialog.open) return;
     if (!settings) error.textContent = 'Could not load settings. Cleanup defaults to off.';
     cleanup.checked = settings?.cleanupAfterMerge === true;
+    submit.ariaBusy = 'false';
     submit.disabled = cleanup.disabled = false;
   }
 
@@ -112,11 +120,13 @@ export function createMergeActions(refresh, requestSettings, checkAuth) {
     if (!selection || busy || submit.disabled) return;
     busy = submit.disabled = cancel.disabled = cleanup.disabled = method.disabled = true;
     error.textContent = '';
-    submit.textContent = 'Merging…';
+    submit.ariaBusy = 'true';
+    submit.lastChild.textContent = 'Merging…';
     const { trigger, target, label } = selection;
     const { ok, data } = await requestMerge(mergePath, { ...target, mergeMethod: method.value, cleanup: cleanup.checked });
     busy = cancel.disabled = cleanup.disabled = method.disabled = false;
-    submit.textContent = 'Confirm merge';
+    submit.ariaBusy = 'false';
+    submit.lastChild.textContent = 'Confirm merge';
     if (ok && ['merged', 'already_merged'].includes(data.status)) {
       const identity = target.pullRequest.toLowerCase();
       merged.add(identity);
@@ -168,7 +178,7 @@ export function createMergeActions(refresh, requestSettings, checkAuth) {
             ? 'Could not verify GitHub access. Try again.'
             : 'Check GitHub sign-in and repository access in Settings.';
         }
-        const retry = element('button', row, 'close', 'Retry merge check');
+        const retry = action(element('button', row, '', 'Retry merge check'), 'refresh');
         retry.type = 'button';
         retry.onclick = () => {
           message.remove();
@@ -179,7 +189,7 @@ export function createMergeActions(refresh, requestSettings, checkAuth) {
         continue;
       }
       const label = new URL(pullRequest).pathname.slice(1).replace('/pull/', ' PR #');
-      const button = element('button', row, 'close', 'Merge PR');
+      const button = action(element('button', row, '', 'Merge PR'), 'merge');
       button.type = 'button';
       button.dataset.mergePull = identity;
       button.setAttribute('aria-label', 'Merge PR · ' + label);

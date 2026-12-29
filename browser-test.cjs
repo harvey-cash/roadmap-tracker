@@ -893,9 +893,11 @@ test('given settings, when the wave limit changes, then scheduled and held cards
   await panel.getByText('Inherited from tracker default (5).').waitFor();
   assert.equal(await defaultInput.inputValue(), '5');
   assert.equal(await clear.isDisabled(), true);
+  await expect(clear).toHaveCSS('color', 'rgb(167, 169, 183)');
   await overrideInput.fill('8');
   await panel.getByRole('button', { name: 'Save override' }).click();
   await panel.getByText('Roadmap override in use (8).').waitFor();
+  await expect(clear).toHaveCSS('color', 'rgb(243, 140, 140)');
   await closeSettings();
   await page.getByText('2 waves · 17 issues · Max 8 per wave').waitFor();
   assert.equal(await firstWave.count(), 8);
@@ -1100,6 +1102,109 @@ test('PR cards show accessible stage and check indicators for the primary open P
   assert.equal((await disabled).status(), 404);
   assert.equal(await info.getByRole('button', { name: /^Merge PR/ }).count(), 0);
   assert.equal(await info.getByRole('link', { name: 'PR #71', exact: true }).count(), 1);
+});
+
+test('workflow actions highlight the next step on desktop and mobile', async (t) => {
+  const dir = await fs.mkdtemp(join(tmpdir(), 'roadmap-actions-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const pull = { number: 50, path: '/example/demo/pull/50', head: 'a'.repeat(40),
+    base: 'main', stage: 'In review', ci: 'SUCCESS' };
+  const server = service({
+    roadmaps: ['https://github.com/example/demo/issues/285'],
+    cacheDir: dir,
+    read: async ({ number, path }) => ({
+      number, path, title: 'Fixture roadmap', external: [],
+      issues: [
+        makeIssue(1, [], { status: 'pr', open: [pull], pull }),
+        makeIssue(2),
+        makeIssue(3, [], { status: 'pr', open: [{ ...pull, ci: 'FAILURE' }] }),
+      ],
+    }),
+  });
+  await new Promise((resolve) => server.listen(0, 'localhost', resolve));
+  t.after(() => closeTestServer(server));
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  for (const width of [1280, 375]) {
+    const page = await browser.newPage({
+      viewport: { width, height: 812 }, hasTouch: width === 375,
+      reducedMotion: width === 375 ? 'reduce' : 'no-preference',
+    });
+    page.setDefaultTimeout(10000);
+    const pending = Promise.withResolvers();
+    t.after(pending.resolve);
+    let merges = 0;
+    await page.route('**/pull-request-merges/preview', (route) => route.fulfill({
+      json: { ...route.request().postDataJSON(), methods: ['squash'] },
+    }));
+    await page.route('**/pull-request-merges', async (route) => {
+      merges++;
+      await pending.promise;
+      await route.fulfill({ status: 403, json: { code: 'unauthorized', error: 'Access expired.' } });
+    });
+    await page.route('**/codex-runs?*', (route) => route.fulfill({ json: { available: true } }));
+    await page.route('**/codex-issue-settings?*', (route) => route.fulfill({
+      json: { effective: {}, trackerDefault: {}, override: {} },
+    }));
+    await page.goto('http://localhost:' + server.address().port);
+    const button = (name) => page.getByRole('button', { name, exact: true });
+    const primary = async (control) => {
+      await expect(control).toBeEnabled();
+      await expect(control).toHaveCSS('background-color', 'rgb(180, 173, 255)');
+      await expect(control).toHaveCSS('color', 'rgb(16, 17, 21)');
+      await expect(control.locator('svg[aria-hidden="true"]')).toHaveCSS('width', '16px');
+      assert.ok((await control.boundingBox()).height >= 44);
+    };
+    const start = button('Start with Codex');
+    await page.locator('[data-issue="3"]').press('Enter');
+    await expect(page.locator('#info .pr')).toContainText('Checks failed');
+    await expect(page.getByRole('button', { name: /^Merge PR/ })).toHaveCount(0);
+    await primary(page.getByRole('link', { name: 'View PR on GitHub' }));
+    await page.keyboard.press('Escape');
+    await page.locator('[data-issue="1"]').press('Enter');
+    const merge = button('Merge PR · example/demo PR #50');
+    await primary(merge);
+    await page.locator('#detail-toggle').click();
+    await expect(start).toHaveCSS('background-color', 'rgb(28, 29, 35)');
+    await expect(page.getByRole('link', { name: 'Review PR on GitHub' })).toHaveCSS('background-color', 'rgb(28, 29, 35)');
+    for (const [open, submit] of [[start, 'Confirm start'], [button('Issue settings'), 'Save overrides']]) {
+      await open.click();
+      await primary(button(submit));
+      await expect(merge).toHaveCSS('background-color', 'rgb(28, 29, 35)');
+      await expect(merge).toBeEnabled();
+      await button('Cancel').click();
+      await primary(merge);
+    }
+    await merge.hover();
+    await expect(merge).not.toHaveCSS('filter', 'none');
+    await merge.press('Enter');
+    const confirm = button('Confirm merge');
+    await primary(confirm);
+    assert.equal(merges, 0);
+    await confirm.click();
+    const busy = button('Merging…');
+    await expect(busy).toBeDisabled();
+    await expect(busy).toHaveAttribute('aria-busy', 'true');
+    await expect(busy).toHaveCSS('cursor', 'progress');
+    assert.equal(await busy.evaluate((node) => getComputedStyle(node, '::before').animationName),
+      width === 375 ? 'none' : 'issue-in-progress');
+    pending.resolve();
+    await expect(page.getByRole('alert')).toHaveText('Access expired.');
+    await expect(confirm).toBeDisabled();
+    await expect(confirm).toHaveCSS('cursor', 'not-allowed');
+    assert.equal(merges, 1);
+    await button('Cancel').click();
+    await expect(merge).toHaveCount(0);
+    await primary(page.getByRole('link', { name: 'Review PR on GitHub' }));
+    await page.keyboard.press('Escape');
+    await page.locator('[data-issue="2"]').press('Enter');
+    await primary(start);
+    await start.press('Enter');
+    await primary(button('Confirm start'));
+    await expect(button('Confirm start')).toHaveCSS('outline-style', 'solid');
+    assert.equal(await page.locator('#info').evaluate((node) => node.scrollWidth <= node.clientWidth), true);
+    await page.close();
+  }
 });
 
 test('issue details confirm an exact green pull request and refresh after a merge', async (t) => {
@@ -1582,11 +1687,13 @@ test('issue details authorize a Codex start and recover the exact run without re
   });
   await expect(feedback).toHaveText('Codex is starting…');
   await entered.promise;
+  await expect(confirm).toHaveAttribute('aria-busy', 'true');
   await openCard(2);
   await expect(start).toBeEnabled();
   await openCard(1);
   await expect(feedback).toHaveText('Codex is starting…');
   await expect(start).toBeDisabled();
+  await expect(start).toHaveAttribute('aria-busy', 'true');
   await openCard(2);
   release.resolve();
   await expect.poll(() => app.turns.length).toBe(1);
