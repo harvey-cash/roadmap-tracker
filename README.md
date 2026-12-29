@@ -192,6 +192,30 @@ own **Merge PR** action. Review the exact pull request, target branch, head
 SHA, and merge method in the confirmation dialog. After confirmation, the
 server rechecks readiness and the browser requests a fresh board snapshot.
 
+**Clean up after merge** starts unchecked on new installations. Change the
+shared default in **Settings → Pull requests** or change the checkbox for
+one merge. Only a newly confirmed dashboard merge with `cleanup: true`
+starts cleanup. A cancelled, rejected, uncertain or already merged PR leaves
+cleanup untouched.
+
+The result lists the merge and each cleanup action separately.
+
+- The tracker checks the source repository, default branch and protection
+  status, then asks GitHub to delete the branch only if it still points to
+  the merged head. A fork requires separate merge authorization there.
+- Local cleanup requires an authorized Tailscale operator and an unambiguous
+  launcher record for this issue and same-repository PR. The tracker checks
+  the registered worktree and preserves local changes, untracked files
+  (including ignored files) and commits outside the PR head's history.
+  It leaves the local branch in place.
+- The tracker archives the matching Codex chat, preserving the conversation.
+
+Use **Retry cleanup** in the result to retry unfinished actions without
+merging again. Keep the page open. The server retains up to 100 retry
+records in memory for up to one hour. Restarting the tracker clears them.
+The same authorized GitHub user can submit the returned `cleanupId` as
+`{"cleanupId":"…"}` to `POST /pull-request-merges/cleanup`.
+
 A same-origin `POST /pull-request-merges` request uses `application/json` and
 the operator's session cookie. Send the registered roadmap issue URL, the
 selected native sub-issue URL, the exact closing PR URL, and the expected

@@ -441,3 +441,26 @@ button[aria-busy='true']::before {
 #codex-settings-status:empty {
   display: none;
 }
+
+#cleanup-help {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+#merge-status section {
+  margin-block: 12px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  overflow-wrap: anywhere;
+}
+
+#merge-status p {
+  margin: 0 0 8px;
+  font-weight: 600;
+}
+
+#merge-status section > div {
+  display: inline;
+  margin-right: 8px;
+}

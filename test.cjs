@@ -1264,7 +1264,15 @@ test('given shared settings, when edited concurrently, then canonical roadmap ov
     trackerDefault, override, effective: override ?? trackerDefault,
   });
 
-  assert.deepEqual(await get(origin, 285), { roadmap: roadmapUrl(285), maxIssuesPerWave: waveSetting(5) });
+  assert.deepEqual(await get(origin, 285), { roadmap: roadmapUrl(285), cleanupAfterMerge: false, maxIssuesPerWave: waveSetting(5) });
+  const cleanup = (scope, value) => fetch(origin + canonical, {
+    method: 'POST',
+    headers: { Origin: origin, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'cleanupAfterMerge', scope, value }),
+  });
+  assert.equal((await cleanup('roadmap', true)).status, 400);
+  assert.equal((await cleanup('tracker', 'false')).status, 400);
+  assert.equal((await cleanup('tracker', true)).status, 200);
   const before = await waitForSnapshot(origin, 285, (data) => data.roadmap && !data.refreshing);
   assert.equal(before.waveLimit, 5);
   for (const value of [0, 11, 1.5, '8'])
@@ -1287,7 +1295,7 @@ test('given shared settings, when edited concurrently, then canonical roadmap ov
   const settingsFile = join(dir, 'settings.json');
   const saved = await fs.readFile(settingsFile, 'utf8');
   assert.deepEqual(JSON.parse(saved), {
-    defaults: { maxIssuesPerWave: 3 },
+    defaults: { cleanupAfterMerge: true, maxIssuesPerWave: 3 },
     overrides: {
       [roadmapUrl(285)]: { maxIssuesPerWave: 8 },
       [roadmapUrl(282)]: { maxIssuesPerWave: 1 },
@@ -1306,6 +1314,7 @@ test('given shared settings, when edited concurrently, then canonical roadmap ov
   assert.deepEqual((await (await patch('roadmap', null, alias)).json()).maxIssuesPerWave, waveSetting(3));
 
   const restarted = await start(t, options);
+  assert.equal((await get(restarted, 282)).cleanupAfterMerge, true);
   assert.deepEqual((await get(restarted, 285)).maxIssuesPerWave, waveSetting(3));
   assert.deepEqual((await get(restarted, 282)).maxIssuesPerWave, waveSetting(3, 1));
   assert.deepEqual((await get(restarted, 123)).maxIssuesPerWave, waveSetting(3));
@@ -1771,6 +1780,150 @@ function mergeFixture() {
   };
   return { candidate, repository };
 }
+
+test('cleanup requires a confirmed dashboard merge and retries only failed actions under live authorization', async (t) => {
+  const { candidate, repository } = mergeFixture();
+  candidate.headRefName = 'feature/task';
+  candidate.headRepository = { ...mergeRepository, id: 'repo-id', defaultBranchRef: { name: 'main' } };
+  let userId = 1;
+  let outcome = false;
+  let current = true;
+  let merges = 0;
+  let inspections = 0;
+  let deletions = 0;
+  const origin = await start(t, {
+    mergePullRequests: true,
+    githubAuth: {
+      authorizeMerge: async () => userId && { userId, token: 'session-fixture' },
+      isCurrentMergeSession: () => current,
+    },
+    githubMergeFetch: async (url, options) => {
+      if (url === mergeApi) {
+        merges++;
+        if (outcome === 'expire') current = false;
+        return Response.json({ merged: !!outcome, sha: mergeCommit });
+      }
+      if (url.endsWith('/branches/feature%2Ftask'))
+        return Response.json({ name: 'feature/task', protected: false, commit: { sha: mergeHead } });
+      const { query, variables } = JSON.parse(options.body);
+      if (query.includes('closingIssuesReferences')) return Response.json({ data: { repository } });
+      assert.equal(options.headers.Authorization, 'Bearer session-fixture');
+      if (query.includes('updateRefs')) {
+        assert.deepEqual(variables.input, {
+          repositoryId: 'repo-id',
+          refUpdates: [{ name: 'refs/heads/feature/task', beforeOid: mergeHead, afterOid: '0'.repeat(40) }],
+        });
+        if (++deletions === 1) return Response.json({ errors: [{ message: 'provider detail' }] });
+        return Response.json({ data: { updateRefs: { clientMutationId: null } } });
+      }
+      inspections++;
+      assert.deepEqual(variables, { repository: 'repo-id', ref: 'refs/heads/feature/task' });
+      return Response.json({ data: { node: { ...candidate.headRepository, ref: { target: { oid: mergeHead } } } } });
+    },
+  });
+  const submit = async (body, path = '', source = origin) => {
+    const response = await fetch(origin + '/pull-request-merges' + path, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Origin: source }, body: JSON.stringify(body),
+    });
+    return [response.status, await response.json()];
+  };
+  const selected = { ...mergeDestination, cleanup: true };
+  assert.equal((await submit({ ...selected, cleanup: 1 }))[0], 400);
+  assert.equal((await submit(selected, '/preview'))[0], 200);
+  assert.equal((await submit(selected))[1].code, 'merge_outcome_unknown');
+  candidate.state = 'MERGED';
+  candidate.mergeCommit = { oid: mergeCommit };
+  assert.equal((await submit(selected))[1].status, 'already_merged');
+  candidate.state = 'OPEN';
+  outcome = true;
+  assert.equal((await submit({ ...selected, cleanup: false }))[1].status, 'merged');
+  assert.equal(inspections, 0);
+  outcome = 'expire';
+  const [, expired] = await submit(selected);
+  assert.equal(expired.status, 'merged');
+  assert.match(expired.cleanup.branch, /Sign in/);
+  assert.equal(inspections, 0);
+  current = outcome = true;
+  const [, result] = await submit(selected);
+  assert.equal(result.status, 'merged');
+  assert.equal(result.cleanup.branch, 'Could not confirm branch deletion.');
+  assert.match(result.cleanup.worktree, /Skipped/);
+  assert.match(result.cleanup.chat, /Skipped/);
+  assert.doesNotMatch(JSON.stringify(result), /session-fixture|provider detail/);
+  const retry = { cleanupId: result.cleanupId };
+  assert.equal((await submit(retry, '/cleanup', 'https://other.example'))[0], 403);
+  assert.equal((await submit({ ...retry, head: mergeHead }, '/cleanup'))[0], 404);
+  for (userId of [0, 2]) assert.equal((await submit(retry, '/cleanup'))[0], 403);
+  userId = 1;
+  const [, clean] = await submit(retry, '/cleanup');
+  assert.equal(clean.cleanup.branch, 'Deleted.');
+  assert.equal(clean.cleanupId, undefined);
+  assert.equal((await submit(retry, '/cleanup'))[0], 404);
+  assert.deepEqual([merges, inspections, deletions], [4, 2, 2]);
+});
+
+test('cleanup skips unsafe refs while retrying independent local actions without deleting twice', async () => {
+  const { createPullRequestMerger, parseMergeRequest } = require('./pull-request-merge.cjs');
+  const targets = parseMergeRequest({ ...mergeDestination, cleanup: true });
+  const { candidate, repository } = mergeFixture();
+  candidate.headRefName = 'task';
+  const source = { ...mergeRepository, id: 'repo-id', defaultBranchRef: { name: 'main' } };
+  candidate.headRepository = source;
+  const node = { ...source, ref: { target: { oid: mergeHead } } };
+  const branch = { name: 'task', protected: false, commit: { sha: mergeHead } };
+  let deletions = 0;
+  const merger = createPullRequestMerger({
+    authorizeMerge: async (_, repo) => repo === 'example/demo' && { userId: 1, token: 'session-fixture' },
+    isCurrentMergeSession: () => true,
+  }, async (url, options) => {
+    if (url === mergeApi) return Response.json({ merged: true, sha: mergeCommit });
+    if (url.endsWith('/branches/task')) return Response.json(branch);
+    const { query } = JSON.parse(options.body);
+    if (query.includes('updateRefs')) {
+      deletions++;
+      return Response.json({ data: { updateRefs: {} } });
+    }
+    return Response.json({ data: { node, repository } });
+  });
+  const clean = async () => (await merger.merge({}, targets))[1].cleanup.branch;
+  candidate.headRepository = { ...source, nameWithOwner: 'another/fork' };
+  assert.match(await clean(), /fork/);
+  candidate.headRepository = source;
+  node.defaultBranchRef = { name: 'task' };
+  assert.match(await clean(), /default/);
+  node.defaultBranchRef = source.defaultBranchRef;
+  node.ref = null;
+  assert.equal(await clean(), 'Already deleted.');
+  node.ref = { target: { oid: mergeCommit } };
+  assert.match(await clean(), /changed/);
+  node.ref.target.oid = mergeHead;
+  branch.protected = true;
+  assert.match(await clean(), /protected/);
+  branch.protected = false;
+  branch.commit.sha = mergeCommit;
+  assert.match(await clean(), /changed/);
+  assert.equal(deletions, 0);
+  branch.commit.sha = mergeHead;
+  const calls = [];
+  const launcher = {
+    async cleanup(target, previous) {
+      calls.push([target.branch, target.head, target.issue.url, previous.chat?.message]);
+      return {
+        worktree: calls.length === 1 ? { message: 'Dirty.', retryable: true } : { message: 'Removed.', retryable: false },
+        chat: { message: 'Archived.', retryable: false },
+      };
+    },
+  };
+  const [, result] = await merger.merge({}, targets, undefined, false, launcher);
+  assert.deepEqual(result.cleanup, { branch: 'Deleted.', worktree: 'Dirty.', chat: 'Archived.' });
+  const [, retry] = await merger.retry({}, { cleanupId: result.cleanupId }, launcher);
+  assert.deepEqual(retry.cleanup, { branch: 'Deleted.', worktree: 'Removed.', chat: 'Archived.' });
+  assert.deepEqual(calls, [
+    ['task', mergeHead, mergeDestination.issue, undefined],
+    ['task', mergeHead, mergeDestination.issue, 'Archived.'],
+  ]);
+  assert.equal(deletions, 1);
+});
 
 test('server merge authorizes the exact registered roadmap issue and linked green pull request', async (t) => {
   const { candidate, repository } = mergeFixture();

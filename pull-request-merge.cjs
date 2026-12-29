@@ -1,4 +1,5 @@
 const { parseIssueUrl, parseRepositoryUrl } = require('./roadmaps.cjs');
+const { createCleanup } = require('./merge-cleanup.cjs');
 
 const api = 'https://api.github.com';
 const mergeMethods = new Map([
@@ -14,6 +15,7 @@ const readinessQuery = `
       mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed
       pullRequest(number: $number) {
         number state isDraft headRefOid baseRefName baseRepository { nameWithOwner }
+        headRefName headRepository { id nameWithOwner defaultBranchRef { name } }
         mergeable mergeStateStatus reviewDecision mergeCommit { oid }
         statusCheckRollup { state commit { oid } contexts(first: 1) { totalCount } }
         closingIssuesReferences(first: 100, after: $after) {
@@ -31,9 +33,11 @@ function parseMergeRequest(body) {
   if (!body || typeof body.roadmap !== 'string' || typeof body.issue !== 'string' ||
       typeof body.pullRequest !== 'string' || typeof body.head !== 'string' || !oid.test(body.head))
     return null;
+  const hasCleanup = Object.hasOwn(body, 'cleanup');
   const hasMethod = Object.hasOwn(body, 'mergeMethod');
   const hasBase = Object.hasOwn(body, 'base');
-  if (Object.keys(body).length !== 4 + Number(hasMethod) + Number(hasBase) ||
+  if (Object.keys(body).length !== 4 + Number(hasCleanup) + Number(hasMethod) + Number(hasBase) ||
+      (hasCleanup && typeof body.cleanup !== 'boolean') ||
       (hasMethod && !mergeMethods.has(body.mergeMethod)) ||
       (hasBase && (typeof body.base !== 'string' || !body.base || body.base.length > 255)))
     return null;
@@ -44,7 +48,7 @@ function parseMergeRequest(body) {
   if (!roadmap || !issue || !pull || Number(match[2]) > 2147483647) return null;
   const number = Number(match[2]);
   return {
-    roadmap, issue,
+    roadmap, issue, cleanup: body.cleanup === true,
     pull: { ...pull, number, url: pull.url + '/pull/' + number },
     head: body.head.toLowerCase(), base: body.base, mergeMethod: body.mergeMethod,
   };
@@ -100,7 +104,8 @@ function createPullRequestMerger(auth, request = fetch) {
   const active = new Set();
   let checking = 0;
 
-  return async (req, targets, canShare = () => true, preview = false) => {
+  const cleanup = createCleanup(auth, request, active);
+  async function merge(req, targets, canShare = () => true, preview = false, launcher) {
     const { pull, head, base, mergeMethod } = targets;
     const authorization = await auth.authorizeMerge(req, pull.repository);
     if (!authorization) return unauthorized();
@@ -155,6 +160,7 @@ function createPullRequestMerger(auth, request = fetch) {
         return failure(409, 'merge_blocked', 'The requested merge method is unavailable in this repository.');
       if (preview) return [200, { pullRequest: pull.url, head, base: candidate.baseRefName, methods }];
 
+      let success;
       try {
         const response = await request(api + '/repos/' + pull.repository + '/pulls/' + pull.number + '/merge', {
           method: 'PUT', headers, redirect: 'error', signal,
@@ -169,17 +175,24 @@ function createPullRequestMerger(auth, request = fetch) {
           return failure(409, 'merge_blocked', 'GitHub rejected the merge. Refresh the pull request and check its branch rules.');
         if (!response.ok) return unknownOutcome();
         const { merged, sha } = await response.json();
-        return merged === true && typeof sha === 'string' && oid.test(sha)
-          ? complete('merged', sha)
-          : unknownOutcome();
+        if (merged !== true || typeof sha !== 'string' || !oid.test(sha)) return unknownOutcome();
+        success = complete('merged', sha);
       } catch {
         return unknownOutcome();
+      }
+      if (!targets.cleanup) return success;
+      try {
+        return await cleanup.start(req, authorization, launcher, targets, candidate, success[1]);
+      } catch {
+        const unknown = 'Could not confirm cleanup.';
+        return [200, { ...success[1], cleanup: { branch: unknown, worktree: unknown, chat: unknown } }];
       }
     } finally {
       if (preview) checking--;
       else active.delete(pull.url);
     }
-  };
+  }
+  return { merge, retry: cleanup.retry };
 }
 
 module.exports = { createPullRequestMerger, parseMergeRequest };

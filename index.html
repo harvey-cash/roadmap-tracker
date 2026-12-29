@@ -100,6 +100,15 @@
             </div>
           </fieldset>
         </form>
+        <form id="cleanup-settings-form">
+          <fieldset disabled>
+            <legend>Pull requests</legend>
+            <label><input id="cleanup-default" type="checkbox" /> Clean up after merge by default</label>
+            <div class="settings-controls">
+              <button class="close" type="submit">Save cleanup preference</button>
+            </div>
+          </fieldset>
+        </form>
         <form id="codex-settings-form" hidden>
           <fieldset disabled>
             <legend>Codex launcher</legend>
@@ -132,6 +141,8 @@
           </dl>
           <label for="merge-method">Merge method</label>
           <select id="merge-method"></select>
+          <p><label><input id="merge-cleanup" type="checkbox" aria-describedby="cleanup-help" /> Clean up after merge</label></p>
+          <p id="cleanup-help">Delete the remote branch, remove the managed worktree and archive the Codex chat when safe.</p>
           <p id="merge-error" class="warning" role="alert" tabindex="-1"></p>
           <div class="roadmap-actions">
             <button type="button" class="close" id="cancel-merge" autofocus>Cancel</button>
@@ -139,7 +150,7 @@
           </div>
         </form>
       </dialog>
-      <p id="merge-status" role="status" hidden></p>
+      <div id="merge-status" role="status"></div>
       <div id="freshness">
         <span id="sync" role="status">Loading roadmaps…</span>
         <button id="retry" class="close" hidden>Retry</button>

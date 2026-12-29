@@ -985,7 +985,8 @@ test('issue details confirm an exact green pull request and refresh after a merg
   const repository = { nameWithOwner: 'example/demo', visibility: 'PUBLIC' };
   const firstHead = 'a'.repeat(40);
   const newHead = 'b'.repeat(40);
-  const authorization = { login: 'approved-user', token: 'ghu_merge_fixture' };
+  const authorization = { userId: 42, login: 'approved-user', token: 'ghu_merge_fixture' };
+  let inspections = 0;
   const previews = [];
   const mutations = [];
   let head = firstHead;
@@ -1021,12 +1022,18 @@ test('issue details confirm an exact green pull request and refresh after a merg
     githubMergeFetch: async (url, options) => {
       assert.equal(options.headers.Authorization, 'Bearer ' + authorization.token);
       if (url === 'https://api.github.com/graphql') {
-        const { number } = JSON.parse(options.body).variables;
+        const { number, ref } = JSON.parse(options.body).variables;
         assert.equal(options.method, 'POST');
+        if (ref) {
+          assert.equal(ref, 'refs/heads/task');
+          if (++inspections === 1) return new Response(null, { status: 503 });
+          return Response.json({ data: { node: { ...repository, defaultBranchRef: { name: 'main' }, ref: null } } });
+        }
         previews.push(number);
         const oid = number === 51 ? head : firstHead;
         const pullRequest = {
           number, state: 'OPEN', isDraft: false, headRefOid: oid, baseRefName: 'main',
+          headRepository: { ...repository, id: 'repo' }, headRefName: 'task',
           baseRepository: repository, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN',
           reviewDecision: number === 54 ? 'REVIEW_REQUIRED' : null,
           statusCheckRollup: { state: 'SUCCESS', commit: { oid }, contexts: { totalCount: 2 } },
@@ -1088,11 +1095,30 @@ test('issue details confirm an exact green pull request and refresh after a merg
   await expect(dialog.getByText('main', { exact: true })).toBeVisible();
   await expect(dialog.getByText(firstHead, { exact: true })).toBeVisible();
   await expect(dialog.getByRole('combobox', { name: 'Merge method' })).toHaveValue('squash');
+  const cleanup = dialog.getByRole('checkbox', { name: 'Clean up after merge' });
+  await expect(cleanup).toBeEnabled();
+  await expect(cleanup).not.toBeChecked();
+  await cleanup.check();
   await dialog.getByRole('button', { name: 'Cancel' }).click();
   await expect(dialog).toBeHidden();
   assert.deepEqual(mutations, []);
 
   await selected.click();
+  await expect(cleanup).toBeEnabled();
+  await expect(cleanup).not.toBeChecked();
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await page.locator('#open-settings').click();
+  const preference = page.getByLabel('Clean up after merge by default');
+  await expect(preference).toBeEnabled();
+  await expect(preference).not.toBeChecked();
+  await preference.check();
+  await page.getByRole('button', { name: 'Save cleanup preference' }).click();
+  await page.getByText('Settings saved.').waitFor();
+  await page.locator('#close-settings').click();
+
+  await selected.click();
+  await expect(cleanup).toBeChecked();
+  await cleanup.uncheck();
   head = newHead;
   const refreshed = page.waitForResponse((response) => {
     if (!response.url().endsWith('/pull-request-merges/preview')) return false;
@@ -1100,7 +1126,9 @@ test('issue details confirm an exact green pull request and refresh after a merg
     return target.pullRequest.endsWith('/51') && target.head === newHead && response.ok();
   });
   const confirm = dialog.getByRole('button', { name: 'Confirm merge' });
+  const stale = page.waitForRequest('**/pull-request-merges');
   await confirm.click();
+  assert.equal((await stale).postDataJSON().cleanup, false);
   await expect(dialog.getByRole('alert')).toHaveText(/pull request head has changed/);
   await expect(confirm).toBeDisabled();
   assert.deepEqual(mutations, []);
@@ -1109,8 +1137,18 @@ test('issue details confirm an exact green pull request and refresh after a merg
   await refreshed;
   await selected.click();
   await expect(dialog.getByText(newHead, { exact: true })).toBeVisible();
+  await expect(cleanup).toBeChecked();
   await confirm.click();
   await expect(page.getByText('example/demo PR #51 merged.')).toBeVisible();
+  const status = page.locator('#merge-status');
+  await expect(status).toContainText('Remote branch · Could not confirm branch deletion.');
+  await expect(status).toContainText('Worktree · Skipped');
+  await expect(status).toContainText('Codex chat · Skipped');
+  await status.getByRole('button', { name: 'Retry cleanup' }).click();
+  await expect(status).toContainText('Remote branch · Already deleted.');
+  assert.equal(inspections, 2);
+  await expect(status).toContainText('PR #51 merged.');
+  await expect(status.getByRole('button', { name: 'Retry cleanup' })).toHaveCount(0);
   await expect(selected).toHaveCount(0);
   await expect(page.getByRole('button', { name: /^Merge PR.*#50$/ })).toBeVisible();
   await expect(card).toHaveAttribute('data-s', 'pr');
