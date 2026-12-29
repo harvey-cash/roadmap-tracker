@@ -825,8 +825,6 @@ async function showRoadmaps() {
 
 refreshButton.onclick = () => {
   if (!tabs) return showRoadmaps();
-  // Even an unchanged snapshot can have new merge permissions.
-  if (selected && snapshot) render(snapshot, waveLimit);
   feed.refresh(true);
 };
 
