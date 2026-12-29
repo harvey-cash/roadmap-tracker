@@ -58,15 +58,20 @@ export function snapshots(show, badge) {
     if (previous?.version) query.set('version', previous.version);
     if (background) query.set('background', '1');
     let data;
+    let accessLost = false;
     try {
       const response = await fetch('/snapshot?' + query, {
         headers: { 'X-Tracker-Runs': '1', ...(force ? { 'X-Tracker-Refresh': '1' } : {}) },
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(background ? 10000 : 45000)]),
       });
-      if ([401, 403].includes(response.status)) data = { warning: 'Access denied · Check permissions in Settings' };
-      else {
+      if ([401, 403].includes(response.status)) {
+        accessLost = true;
+        data = { warning: 'Access denied · Check permissions in Settings' };
+      } else {
         data = await response.json();
         if (data.roadmap && data.roadmap.path !== new URL(url).pathname) throw Error('Unexpected board');
+        // A pending or failed read without a snapshot cannot establish revocation.
+        accessLost = response.ok && Boolean(data.roadmap || data.version) && !Array.isArray(data.runs);
       }
     } catch {
       data = { warning: 'Tracker unavailable · retrying' };
@@ -76,7 +81,7 @@ export function snapshots(show, badge) {
     const { runs, ...board } = data;
     const entry = {
       ...previous,
-      openIssues: undefined,
+      openIssues: board.roadmap ? undefined : previous?.openIssues,
       warning: '',
       refreshing: false,
       waveLimit: previous?.waveLimit ?? maxIssuesPerWave.initial,
@@ -87,7 +92,9 @@ export function snapshots(show, badge) {
     if (!background && revision !== settingsRevision) entry.waveLimit = activeLimit;
     // Give an in-progress read one quick follow-up, then rejoin the queue.
     if (background && entry.refreshing && !previous?.refreshing) followUp = url;
-    if (entry.roadmap) noteRuns(entry.roadmap, runs, runRead, Boolean(board.roadmap || board.version));
+    const pendingSnapshot = board.refreshing && !board.roadmap && !board.version && !runs;
+    if (accessLost || (entry.roadmap && !pendingSnapshot))
+      noteRuns(entry.roadmap?.issues ?? [], runs, runRead, accessLost);
     store(url, entry);
     if (!background) timer = setTimeout(refresh, data.refreshing ? 2000 : minute);
   }

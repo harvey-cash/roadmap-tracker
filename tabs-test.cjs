@@ -416,8 +416,13 @@ test('Codex activity follows fresh runs across filters, tab changes and reloads'
   await expect(links.last()).not.toHaveAccessibleName(/Codex working/);
 });
 
-test('access loss clears every tab and supersedes older reads across boards', async (t) => {
-  const { page, origin } = await fixture(t);
+for (const status of [200, 401, 403]) {
+  test(`access loss (HTTP ${status}) clears every tab and supersedes older reads across boards`,
+    (t) => verifyAccessLoss(t, status));
+}
+
+async function verifyAccessLoss(t, status) {
+  const { page, origin } = await fixture(t, status === 200 ? 3 : 4);
   await page.clock.install();
   const delayed = Promise.withResolvers();
   t.after(() => delayed.resolve());
@@ -431,6 +436,7 @@ test('access loss clears every tab and supersedes older reads across boards', as
     if (params.has('version')) delete data.roadmap;
     if (authorized) data.runs = [{ issue: board(n + 20), id: 'run-' + n, status: 'running' }];
     if (offline) return route.abort();
+    if (!authorized && status !== 200) return route.fulfill({ status });
     if (n === 3) await delayed.promise;
     return route.fulfill({ json: data });
   });
@@ -454,20 +460,22 @@ test('access loss clears every tab and supersedes older reads across boards', as
   await pending;
   await expect(names).toHaveCount(2);
   authorized = false;
-  await page.locator('#refresh').click();
+  if (status === 200) await page.locator('#refresh').click();
+  else await links.last().click(); // No cached board or known issue paths on this tab.
   await expect(indicators).toHaveCount(0);
   await expect(names).toHaveCount(0);
   delayed.resolve();
-  await expect(links.last()).toHaveAccessibleName(/0 need your attention/);
+  await expect(links.nth(2)).toHaveAccessibleName(/0 need your attention/);
   await expect(indicators).toHaveCount(0);
   await expect(names).toHaveCount(0);
   authorized = true;
   await page.locator('#refresh').click();
   await expect(indicators).toHaveCount(1);
-});
+}
 
 test('an evicted board follows shared runs through resumption, interruption and expiry', async (t) => {
   const { page, origin } = await fixture(t);
+  let cold = false;
   const shared = { issue: board(21), id: 'shared', status: 'awaiting-input', freshFor: 30000 };
   const urls = Array.from({ length: 13 }, (_, i) => board(i + 1));
   await page.route('**/roadmaps', (route) => route.fulfill({ json: urls }));
@@ -476,6 +484,7 @@ test('an evicted board follows shared runs through resumption, interruption and 
     const params = new URL(route.request().url()).searchParams;
     const n = Number(params.get('roadmap').split('/').at(-1));
     const data = snapshot(n);
+    if (cold && n === 1) return route.fulfill({ json: { refreshing: true } });
     const includesShared = n === 1 || n === 13;
     data.roadmap.issues[0].path = new URL(includesShared ? shared.issue : board(n + 20)).pathname;
     data.runs = includesShared ? [shared] : [];
@@ -490,7 +499,16 @@ test('an evicted board follows shared runs through resumption, interruption and 
     await links.nth(n - 1).click();
     await expect(page.locator('h1:visible')).toHaveText('Board ' + n);
   }
-  for (const status of ['running', 'interrupted', 'running']) {
+  cold = true;
+  shared.status = 'running';
+  await page.locator('#refresh').click();
+  await expect(links.locator('.codex-working:visible')).toHaveCount(2);
+  await links.first().click();
+  await expect(page.locator('#sync')).toContainText('Checking GitHub');
+  await expect(spinner).toBeVisible();
+  await links.last().click();
+  await expect(page.locator('h1:visible')).toHaveText('Board 13');
+  for (const status of ['interrupted', 'running']) {
     shared.status = status;
     await page.locator('#refresh').click();
     await expect(links.locator('.codex-working:visible')).toHaveCount(status === 'running' ? 2 : 0);

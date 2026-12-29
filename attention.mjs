@@ -42,13 +42,12 @@ export function noteRun(path, run, read) {
   return changed !== undefined;
 }
 
-export function noteRuns(roadmap, runs, read, hasSnapshot) {
+export function noteRuns(issues, runs, read, accessLost) {
   const summaries = new Map(runs?.map((run) => [run.issue, run]));
   const accepted = new Map();
   let changed = false;
-  // Run access applies to the whole workspace. A cold or failed board read
-  // cannot establish revocation. Ignore responses started before access loss.
-  if (hasSnapshot && !Array.isArray(runs) && read.order > revokedAt) {
+  // Run access applies to the whole workspace. Ignore responses started before access loss.
+  if (accessLost && read.order > revokedAt) {
     revokedAt = read.order;
     for (const [path, entry] of recentRuns) {
       if (entry.read.order > revokedAt) continue;
@@ -58,7 +57,7 @@ export function noteRuns(roadmap, runs, read, hasSnapshot) {
       if (entry.status) changed = true;
     }
   }
-  for (const issue of roadmap.issues) {
+  for (const issue of issues) {
     const path = issue.path.toLowerCase();
     const run = summaries.get('https://github.com' + path);
     // Even an empty first read must supersede an older in-flight lookup.
