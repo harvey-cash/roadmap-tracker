@@ -1060,6 +1060,7 @@ test('issue details confirm an exact green pull request and refresh after a merg
   const newHead = 'b'.repeat(40);
   const authorization = { userId: 42, login: 'approved-user', token: 'ghu_merge_fixture' };
   let inspections = 0;
+  let failNextPreview = false;
   const previews = [];
   const mutations = [];
   let head = firstHead;
@@ -1101,6 +1102,10 @@ test('issue details confirm an exact green pull request and refresh after a merg
           assert.equal(ref, 'refs/heads/task');
           if (++inspections === 1) return new Response(null, { status: 503 });
           return Response.json({ data: { node: { ...repository, defaultBranchRef: { name: 'main' }, ref: null } } });
+        }
+        if (failNextPreview) {
+          failNextPreview = false;
+          return new Response(null, { status: 503 });
         }
         previews.push(number);
         const oid = number === 51 ? head : firstHead;
@@ -1147,9 +1152,9 @@ test('issue details confirm an exact green pull request and refresh after a merg
   assert.deepEqual(previews, []);
   const firstRow = anonymous.locator('.pr').first();
   await expect(firstRow).toContainText('Check GitHub sign-in');
+  await expect(anonymous.locator('.pr .warning')).toHaveCount(3);
   await anonymous.context().addCookies([{ name: 'fixture-auth', value: 'ok', url: origin }]);
-  await anonymous.route('**/pull-request-merges/preview', (route) =>
-    route.fulfill({ status: 503, json: { code: 'github_unavailable' } }), { times: 1 });
+  failNextPreview = true;
   await firstRow.getByRole('button', { name: 'Retry merge check' }).click();
   await expect(firstRow.getByRole('button', { name: /^Merge PR/ })).toBeVisible();
   await anonymous.close();
