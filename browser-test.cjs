@@ -1135,7 +1135,7 @@ test('workflow actions highlight the next step on desktop and mobile', async (t)
     t.after(pending.resolve);
     let merges = 0;
     await page.route('**/pull-request-merges/preview', (route) => route.fulfill({
-      json: { ...route.request().postDataJSON(), methods: ['squash'] },
+      json: { ...route.request().postDataJSON(), title: 'Review ' + 'x'.repeat(70), methods: ['merge'] },
     }));
     await page.route('**/pull-request-merges', async (route) => {
       merges++;
@@ -1165,25 +1165,56 @@ test('workflow actions highlight the next step on desktop and mobile', async (t)
     const merge = button('Merge PR · example/demo PR #50');
     await primary(merge);
     await page.locator('#detail-toggle').click();
+    await page.mouse.move(0, 0);
     await expect(start).toHaveCSS('background-color', 'rgb(28, 29, 35)');
     await expect(page.getByRole('link', { name: 'Review PR on GitHub' })).toHaveCSS('background-color', 'rgb(28, 29, 35)');
-    for (const [open, submit] of [[start, 'Confirm start'], [button('Issue settings'), 'Save overrides']]) {
-      await open.click();
-      await primary(button(submit));
-      await expect(merge).toHaveCSS('background-color', 'rgb(28, 29, 35)');
-      await expect(merge).toBeEnabled();
-      await button('Cancel').click();
-      await primary(merge);
-    }
+    await button('Issue settings').click();
+    await primary(button('Save overrides'));
+    await expect(merge).toHaveCSS('background-color', 'rgb(28, 29, 35)');
+    await expect(merge).toBeEnabled();
+    await button('Cancel').click();
+    await primary(merge);
     await merge.hover();
     await expect(merge).not.toHaveCSS('filter', 'none');
     await merge.press('Enter');
     const confirm = button('Confirm merge');
     await primary(confirm);
+    const dialog = page.getByRole('dialog', { name: 'Merge pull request' });
+    const cancel = button('Cancel');
+    const cleanup = dialog.getByRole('checkbox');
+    await expect(cancel).toBeFocused();
+    await page.keyboard.press('Shift+Tab');
+    await expect(cleanup).toBeFocused();
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Tab');
+    await expect(confirm).toBeFocused();
+    assert.ok(await dialog.evaluate((node) => node.scrollWidth <= node.clientWidth));
+    await page.keyboard.press('Escape');
+    await expect(merge).toBeFocused();
+    await page.route('**/settings?*', (route) => route.abort(), { times: 1 });
+    await merge.press('Enter');
+    await expect(dialog.getByRole('alert')).toContainText('Could not load the merge method');
+    await expect(confirm).toBeDisabled();
+    await cancel.click();
+    await merge.press('Enter');
+    await expect(confirm).toBeEnabled();
+    if (width === 375) {
+      for (const viewport of [{ width: 568, height: 320 }, { width: 320, height: 568 }]) {
+        await page.setViewportSize(viewport);
+        await expect(confirm).toBeInViewport({ ratio: 1 });
+        await expect(cancel).toBeInViewport({ ratio: 1 });
+        const summary = dialog.locator('.merge-review');
+        assert.ok(await summary.evaluate((node) => node.scrollWidth <= node.clientWidth));
+        await summary.press('End');
+        await expect(dialog.locator('#cleanup-help')).toBeInViewport();
+      }
+    }
+    const bounds = await confirm.boundingBox();
     assert.equal(merges, 0);
     await confirm.click();
     const busy = button('Merging…');
     await expect(busy).toBeDisabled();
+    assert.deepEqual(await busy.boundingBox(), bounds);
     await expect(busy).toHaveAttribute('aria-busy', 'true');
     await expect(busy).toHaveCSS('cursor', 'progress');
     assert.equal(await busy.evaluate((node) => getComputedStyle(node, '::before').animationName),
@@ -1192,6 +1223,7 @@ test('workflow actions highlight the next step on desktop and mobile', async (t)
     await expect(page.getByRole('alert')).toHaveText('Access expired.');
     await expect(confirm).toBeDisabled();
     await expect(confirm).toHaveCSS('cursor', 'not-allowed');
+    assert.deepEqual(await confirm.boundingBox(), bounds);
     assert.equal(merges, 1);
     await button('Cancel').click();
     await expect(merge).toHaveCount(0);
@@ -1199,9 +1231,15 @@ test('workflow actions highlight the next step on desktop and mobile', async (t)
     await page.keyboard.press('Escape');
     await page.locator('[data-issue="2"]').press('Enter');
     await primary(start);
-    await start.press('Enter');
-    await primary(button('Confirm start'));
-    await expect(button('Confirm start')).toHaveCSS('outline-style', 'solid');
+    const shield = page.getByRole('img', { name: 'Full access' });
+    await shield.hover();
+    await expect(page.getByRole('tooltip')).toHaveText('Full access');
+    await start.hover();
+    await expect(page.getByRole('tooltip')).toBeHidden();
+    await start.focus();
+    await page.keyboard.press('Tab');
+    await expect(shield).toBeFocused();
+    await expect(page.getByRole('tooltip')).toBeVisible();
     assert.equal(await page.locator('#info').evaluate((node) => node.scrollWidth <= node.clientWidth), true);
     await page.close();
   }
@@ -1216,6 +1254,7 @@ test('issue details confirm an exact green pull request and refresh after a merg
   const newHead = 'b'.repeat(40);
   const authorization = { userId: 42, login: 'approved-user', token: 'ghu_merge_fixture' };
   let inspections = 0;
+  let squashMergeAllowed = true;
   let failNextPreview = false;
   const previews = [];
   const mutations = [];
@@ -1266,7 +1305,7 @@ test('issue details confirm an exact green pull request and refresh after a merg
         previews.push(number);
         const oid = number === 512345678 ? head : firstHead;
         const pullRequest = {
-          number, state: 'OPEN', isDraft: false, headRefOid: oid, baseRefName: 'main',
+          number, title: 'Improve issue links', state: 'OPEN', isDraft: false, headRefOid: oid, baseRefName: 'main',
           headRepository: { ...repository, id: 'repo' }, headRefName: 'task',
           baseRepository: repository, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN',
           reviewDecision: number === 54 ? 'REVIEW_REQUIRED' : null,
@@ -1277,7 +1316,7 @@ test('issue details confirm an exact green pull request and refresh after a merg
           },
         };
         return Response.json({ data: { repository: {
-          ...repository, defaultBranchRef: { name: 'main' }, squashMergeAllowed: true, pullRequest,
+          ...repository, defaultBranchRef: { name: 'main' }, squashMergeAllowed, pullRequest,
         } } });
       }
       assert.equal(options.method, 'PUT');
@@ -1333,10 +1372,28 @@ test('issue details confirm an exact green pull request and refresh after a merg
 
   await selected.click();
   await expect(dialog.getByRole('link')).toHaveAttribute('href', 'https://github.com/example/demo/pull/512345678');
-  await expect(dialog.getByText('example/demo PR #512345678')).toBeVisible();
+  await expect(dialog.getByRole('link')).toHaveText('Improve issue links #512345678');
+  await expect(dialog.getByText('example/demo', { exact: true })).toBeVisible();
   await expect(dialog.getByText('main', { exact: true })).toBeVisible();
   await expect(dialog.getByText(firstHead, { exact: true })).toBeVisible();
-  await expect(dialog.getByRole('combobox', { name: 'Merge method' })).toHaveValue('squash');
+  await expect(dialog.getByRole('combobox')).toHaveCount(0);
+  const confirm = dialog.getByRole('button', { name: 'Confirm merge' });
+  await expect(dialog.getByRole('alert')).toHaveText(/Merge commit.*Settings → Pull requests/);
+  await expect(confirm).toBeDisabled();
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(selected).toBeFocused();
+  await page.locator('#open-settings').click();
+  const method = page.getByRole('combobox', { name: 'Default merge method' });
+  await expect(method).toHaveValue('merge');
+  assert.deepEqual(await method.locator('option').allTextContents(), ['Merge commit', 'Squash and merge', 'Rebase and merge']);
+  await method.selectOption('squash');
+  await page.getByRole('button', { name: 'Save merge method' }).click();
+  await page.getByText('Settings saved.').waitFor();
+  await page.reload();
+  await page.locator('#open-settings').click();
+  await expect(method).toHaveValue('squash');
+  await page.locator('#close-settings').click();
+  await selected.click();
   const cleanup = dialog.getByRole('checkbox', { name: 'Clean up after merge' });
   await expect(cleanup).toBeEnabled();
   await expect(cleanup).not.toBeChecked();
@@ -1360,6 +1417,29 @@ test('issue details confirm an exact green pull request and refresh after a merg
 
   await selected.click();
   await expect(cleanup).toBeChecked();
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ width: 568, height: 320 });
+  const reminder = dialog.getByText(/Cleanup on.*Uncommitted and ignored/);
+  await expect(dialog.locator('#cleanup-help')).not.toBeInViewport();
+  await expect(reminder).toBeInViewport({ ratio: 1 });
+  const bounds = await confirm.boundingBox();
+  await cleanup.uncheck();
+  await expect(reminder).toBeHidden();
+  assert.deepEqual(await confirm.boundingBox(), bounds);
+  await cleanup.check();
+  await expect(reminder).toBeInViewport({ ratio: 1 });
+  squashMergeAllowed = false;
+  await confirm.click();
+  await expect(dialog.getByRole('alert')).toHaveText(/Squash and merge.*Settings → Pull requests/);
+  await expect(reminder).toBeHidden();
+  assert.deepEqual(await confirm.boundingBox(), bounds);
+  await page.setViewportSize(viewport);
+  await expect(confirm).toBeDisabled();
+  assert.deepEqual(mutations, []);
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  squashMergeAllowed = true;
+  await selected.click();
+  await expect(cleanup).toBeEnabled();
   await cleanup.uncheck();
   head = newHead;
   const refreshed = page.waitForResponse((response) => {
@@ -1367,7 +1447,6 @@ test('issue details confirm an exact green pull request and refresh after a merg
     const target = response.request().postDataJSON();
     return target.pullRequest.endsWith('/512345678') && target.head === newHead && response.ok();
   });
-  const confirm = dialog.getByRole('button', { name: 'Confirm merge' });
   const stale = page.waitForRequest('**/pull-request-merges');
   await confirm.click();
   assert.equal((await stale).postDataJSON().cleanup, false);
@@ -1728,8 +1807,6 @@ test('issue details authorize a Codex start and recover the exact run without re
   await page.goto('http://' + host);
   const detail = page.getByRole('region', { name: 'Issue details' });
   const start = detail.getByRole('button', { name: 'Start with Codex' });
-  const confirm = detail.getByRole('button', { name: 'Confirm start' });
-  const check = detail.getByRole('button', { name: 'Check run' });
   const feedback = detail.getByRole('status');
   const openCard = (id) => page.locator('[data-issue="' + id + '"]').press('Enter');
 
@@ -1742,20 +1819,12 @@ test('issue details authorize a Codex start and recover the exact run without re
   await expect(start).toBeHidden();
 
   await openCard(1);
-  await start.click();
-  await expect(detail.getByText('Model: Codex configuration · Reasoning effort: Codex configuration')).toBeVisible();
-  await expect(detail.getByText('Start Codex for example/demo#1?')).toBeVisible();
-  await expect(confirm).toBeFocused();
-  await check.click();
-  await expect(feedback).toHaveText('No Codex run for this issue.');
-  assert.equal(app.turns.length, 0);
-  await confirm.evaluate((button) => {
-    button.form.requestSubmit();
-    button.form.requestSubmit();
-  });
+  await start.press('Enter');
+  await start.evaluate((button) => button.click());
+  await expect(detail.getByRole('button', { name: /Confirm start|Check run/ })).toHaveCount(0);
   await expect(feedback).toHaveText('Codex is starting…');
   await entered.promise;
-  await expect(confirm).toHaveAttribute('aria-busy', 'true');
+  await expect(start).toHaveAttribute('aria-busy', 'true');
   await openCard(2);
   await expect(start).toBeEnabled();
   await openCard(1);
@@ -1782,8 +1851,6 @@ test('issue details authorize a Codex start and recover the exact run without re
 
   await openCard(2);
   await start.click();
-  await expect(detail.getByText('Start Codex for example/demo#2?')).toBeVisible();
-  await confirm.click();
   await expect(feedback).toHaveText(/Could not start Codex.*· Run /);
 
   // A busy launch writes no run record. Switching cards must not replace this
@@ -1796,7 +1863,7 @@ test('issue details authorize a Codex start and recover the exact run without re
     await releaseBusy.promise;
     await route.fulfill({ status: 503, json: { error: 'The Codex launcher is busy.' } });
   }, { times: 1 });
-  await confirm.click();
+  await start.click();
   await busyEntered.promise;
   await openCard(1);
   await expect(feedback).toHaveText(running);
@@ -1808,17 +1875,30 @@ test('issue details authorize a Codex start and recover the exact run without re
   await expect(start).toBeEnabled();
   assert.equal(threadAttempts, 2);
 
+  // The server accepted the launch but the response never reached the panel.
+  await page.route((url) => url.pathname === '/codex-runs' && !url.searchParams.has('issue'), async (route) => {
+    await route.fetch();
+    if (app.turns.length === 3) app.finish(2);
+    await route.abort();
+  }, { times: 2 });
   await start.click();
-  await confirm.click();
-  await expect(feedback).toHaveText(/Codex started · Run /);
+  await expect(feedback).toHaveText(/Codex is already running · Run /);
   assert.equal(threadAttempts, 3);
   assert.equal(app.turns.length, 2);
-  assert.deepEqual(requests.map(({ body }) => body.issue), [1, 2, 2, 2].map((id) =>
+  // A second lost response can be followed by a terminal first lookup.
+  app.finish(1);
+  await expect(start).toBeEnabled();
+  await start.click();
+  await expect(feedback).toContainText('Could not reach the Codex launcher.');
+  await expect(feedback).toContainText('Codex turn finished');
+  await expect(feedback).toContainText(app.turns[2].thread.name);
+  await expect(start).toBeEnabled();
+  assert.deepEqual(requests.map(({ body }) => body.issue), [1, 2, 2, 2, 2].map((id) =>
     'https://github.com/example/demo/issues/' + id));
   assert.ok(requests.every(({ authorization }) => authorization === undefined));
 });
 
-test('Tailscale operators confirm a Codex launch and recover the run without a token', async (t) => {
+test('Tailscale operators launch once, recover and confirm Stop by keyboard and touch', async (t) => {
   const dir = await fs.mkdtemp(join(await fs.realpath(tmpdir()), 'tracker-browser-serve-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
   const { host, socketPath, operator, setLogin } = await codexBrowserIngress(t, dir);
@@ -1854,7 +1934,7 @@ test('Tailscale operators confirm a Codex launch and recover the run without a t
   t.after(() => closeTestServer(server));
   const browser = await chromium.launch();
   t.after(() => browser.close());
-  const page = await browser.newPage({ viewport: { width: 375, height: 812 } });
+  const page = await browser.newPage({ viewport: { width: 375, height: 812 }, hasTouch: true });
   const starts = [];
   page.on('request', (req) => {
     if (req.method() === 'POST' && new URL(req.url()).pathname === '/codex-runs') starts.push(req);
@@ -1889,20 +1969,15 @@ test('Tailscale operators confirm a Codex launch and recover the run without a t
   await expect(effort).toHaveValue('medium');
   await effort.selectOption('');
   await save.click();
-  await action.click();
-  await expect(detail.getByText('Model: demo-v2 · Reasoning effort: high', { exact: true })).toBeVisible();
-  await expect(detail.getByText('Start Codex for example/demo#1?')).toBeVisible();
   await expect(detail.getByLabel('Codex operator token')).toHaveCount(0);
-  await expect(detail.getByText(/full access to host files and network without command approval prompts/)).toBeVisible();
-  assert.equal(starts.length, 0);
-  await detail.getByRole('button', { name: 'Confirm start' }).click();
+  await expect(detail.getByText(/full access to host files/)).toHaveCount(0);
+  await action.tap();
   await expect(feedback).toHaveText(/Codex started · Run /);
   const runReference = (await feedback.textContent()).split(' · Run ')[1];
   assert.equal(app.turns.length, 1);
   assert.equal(app.turns[0].params.model, 'demo-v2');
   assert.equal(app.turns[0].params.effort, 'high');
   assert.equal(starts.length, 1);
-  assert.equal(starts[0].headers()['x-codex-settings'], '["demo-v2","high"]');
   assert.equal(starts[0].headers().authorization, undefined);
   assert.equal(new URL(starts[0].url()).searchParams.get('roadmap'), roadmap);
   assert.deepEqual(starts[0].postDataJSON(), { issue: 'https://github.com/example/demo/issues/1' });
@@ -1919,6 +1994,52 @@ test('Tailscale operators confirm a Codex launch and recover the run without a t
   await expect(effort).toHaveValue('');
   await expect(feedback).toHaveText('Codex is already running · Run ' + runReference);
   assert.equal(app.turns.length, 1);
+
+  await detail.getByRole('button', { name: 'Cancel' }).click();
+  const stop = detail.getByRole('button', { name: 'Stop', exact: true });
+  const dialog = page.getByRole('dialog', { name: 'Stop Codex?' });
+  const cancel = dialog.getByRole('button', { name: 'Cancel' });
+  const confirm = dialog.getByRole('button', { name: 'Stop', exact: true });
+  const interrupts = () => app.requests.filter(({ method }) => method === 'turn/interrupt');
+  await stop.press('Enter');
+  await expect(cancel).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(stop).toBeFocused();
+  await stop.tap();
+  await cancel.tap();
+  await expect(stop).toBeFocused();
+  assert.equal(interrupts().length, 0);
+
+  await stop.tap();
+  app.finish(0);
+  await confirm.tap();
+  await expect(feedback).toContainText('Codex turn finished');
+  assert.equal(interrupts().length, 0);
+
+  await action.tap();
+  await stop.tap();
+  const releaseStop = Promise.withResolvers();
+  t.after(releaseStop.resolve);
+  await page.route('**/codex-runs/stop?*', async (route) => {
+    await releaseStop.promise;
+    await route.fulfill({ status: 503, json: { error: 'Could not confirm Stop.' } });
+  }, { times: 1 });
+  await confirm.tap();
+  await expect(feedback).toHaveText('Stopping Codex…');
+  await expect(stop).toBeDisabled();
+  await page.route('**/codex-runs?*', (route) => route.abort(), { times: 1 });
+  releaseStop.resolve();
+  await expect(feedback).toContainText('Codex turn status is unconfirmed.');
+  await expect(feedback).toContainText('Could not confirm Stop.');
+  await expect(stop).toBeEnabled();
+  await expect(feedback).toContainText('Could not confirm Stop.');
+  await stop.press('Enter');
+  await confirm.press('Enter');
+  await expect(feedback).toContainText('Codex turn interrupted');
+  await expect(feedback).not.toContainText('Could not confirm Stop.');
+  await expect(stop).toBeHidden();
+  await expect(action).toBeEnabled();
+  assert.deepEqual(interrupts().map(({ params }) => params), [{ threadId: 'thread-2', turnId: 'turn-2' }]);
 
   setLogin('outsider@example.com');
   const unavailable = page.waitForResponse((response) => new URL(response.url()).pathname === '/codex-runs');
@@ -1973,7 +2094,6 @@ test('authorized run evidence updates the card, filter and tab together and expi
   await expect(card).toContainText('Active');
   await expect(page.locator('#filter-active b')).toHaveText('1');
   const start = page.getByRole('button', { name: 'Start with Codex' });
-  const check = page.getByRole('button', { name: 'Check run' });
   const ready = page.locator('#filter-ready b');
   status = 'offline';
   await page.clock.fastForward(3000);
@@ -1981,29 +2101,26 @@ test('authorized run evidence updates the card, filter and tab together and expi
   await expect(ready).toHaveText('1');
   await expect(page.locator('#filter-active b')).toHaveText('0');
   await expect(start).toBeDisabled();
-  await expect(check).toBeEnabled();
   await page.keyboard.press('Escape');
   await card.click();
-  await expect(check).toBeEnabled();
   await expect(start).toBeDisabled();
   await expect(page.locator('#info')).not.toContainText('fixture-run');
   status = 'running';
-  await check.click();
+  await page.clock.fastForward(3000);
   await expect(card).toContainText('Active');
   await expect(start).toBeDisabled();
   status = 'completed';
-  await check.click();
+  await page.clock.fastForward(3000);
   await expect(start).toBeEnabled();
   await expect(ready).toHaveText('2');
   await expect(card).toContainText('Ready');
   status = 'running';
   await page.keyboard.press('Escape');
   await card.click();
-  await expect(check).toBeEnabled();
+  await expect(start).toBeDisabled();
   status = null;
-  await check.click();
+  await page.clock.fastForward(3000);
   await expect(start).toBeHidden();
-  await expect(check).toBeHidden();
   await expect(card).toContainText('Ready');
   await expect(page.locator('#filter-active b')).toHaveText('0');
   assert.doesNotMatch(await page.evaluate(() => JSON.stringify([localStorage, sessionStorage])), /fixture-run/);

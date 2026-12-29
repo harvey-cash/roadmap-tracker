@@ -1,5 +1,6 @@
 const { parseIssueUrl, parseRepositoryUrl } = require('./roadmaps.cjs');
 const { createCleanup } = require('./merge-cleanup.cjs');
+const { definitions, unavailableMethod } = require('./settings.mjs');
 
 const api = 'https://api.github.com';
 const mergeMethods = new Map([
@@ -14,7 +15,7 @@ const readinessQuery = `
       nameWithOwner visibility defaultBranchRef { name }
       mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed
       pullRequest(number: $number) {
-        number state isDraft headRefOid baseRefName baseRepository { nameWithOwner }
+        number title state isDraft headRefOid baseRefName baseRepository { nameWithOwner }
         headRefName headRepository { id nameWithOwner defaultBranchRef { name } }
         mergeable mergeStateStatus reviewDecision mergeCommit { oid }
         statusCheckRollup { state commit { oid } contexts(first: 1) { totalCount } }
@@ -100,7 +101,7 @@ async function inspect(request, headers, { roadmap, issue, pull }, canShare, sig
   }
 }
 
-function createPullRequestMerger(auth, request = fetch) {
+function createPullRequestMerger(auth, request = fetch, getMethod = () => definitions.get('mergeMethod').initial) {
   const active = new Set();
   let checking = 0;
 
@@ -155,10 +156,13 @@ function createPullRequestMerger(auth, request = fetch) {
           ![null, 'APPROVED'].includes(candidate.reviewDecision))
         return failure(409, 'merge_blocked', 'GitHub reports that merge requirements are unmet. Check the pull request and branch rules.');
       const methods = [...mergeMethods.keys()].filter((name) => repository[mergeMethods.get(name)] === true);
-      const method = mergeMethod ?? methods[0];
-      if (!methods.includes(method))
-        return failure(409, 'merge_blocked', 'The requested merge method is unavailable in this repository.');
-      if (preview) return [200, { pullRequest: pull.url, head, base: candidate.baseRefName, methods }];
+      if (preview) return [200, { pullRequest: pull.url, title: candidate.title, head, base: candidate.baseRefName, methods }];
+
+      // Settings may have changed while GitHub was checking readiness.
+      const method = getMethod();
+      if (!methods.includes(method)) return failure(409, 'merge_method_blocked', unavailableMethod(method));
+      if (mergeMethod && mergeMethod !== method)
+        return failure(409, 'merge_method_blocked', 'Merge method changed. Check Settings → Pull requests and reopen this dialog.');
 
       let success;
       try {

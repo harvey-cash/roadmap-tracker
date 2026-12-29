@@ -4,7 +4,7 @@ import { attention, noteRun, reviewPull } from './attention.mjs';
 import { routeDependencies } from './dependencies.mjs';
 import { issueDescription, sheetControls } from './sheet.mjs';
 import { isWaveComplete, schedule } from './waves.mjs';
-import { maxIssuesPerWave } from './settings.mjs';
+import { maxIssuesPerWave, mergeMethods } from './settings.mjs';
 import { codexSelectors, requestCodexSettings } from './codex-settings.mjs';
 import { addCodexAction } from './codex-card.mjs';
 import { createMergeActions } from './merge-card.mjs';
@@ -1105,6 +1105,8 @@ const codexModel = document.getElementById('codex-model');
 const codexModelStatus = document.getElementById('codex-model-status');
 const retryCodexModels = document.getElementById('retry-codex-models');
 const codexEffort = document.getElementById('codex-reasoning-effort');
+const mergeDefault = document.getElementById('merge-default');
+for (const [value, label] of mergeMethods) mergeDefault.add(new Option(label, value));
 const cleanupDefault = document.getElementById('cleanup-default');
 const sharedFields = settingsDialog.querySelectorAll('fieldset:not(#codex-settings-form fieldset)');
 action(clearOverride, 'clear', 'destructive');
@@ -1172,7 +1174,9 @@ async function saveCodexSettings(defaults) {
 }
 
 function showSettings(data, changedScope) {
-  if (!changedScope || changedScope === 'cleanup' || cleanupDefault.checked === loadedSettings?.cleanupAfterMerge)
+  if (!changedScope || changedScope === 'mergeMethod' || mergeDefault.value === loadedSettings?.mergeMethod)
+    mergeDefault.value = data.mergeMethod;
+  if (!changedScope || changedScope === 'cleanupAfterMerge' || cleanupDefault.checked === loadedSettings?.cleanupAfterMerge)
     cleanupDefault.checked = data.cleanupAfterMerge;
   const previous = loadedSettings?.maxIssuesPerWave;
   const { trackerDefault, override, effective } = data.maxIssuesPerWave;
@@ -1224,11 +1228,12 @@ async function saveSettings(scope, value) {
   setSettingsBusy(true);
   settingsStatus.textContent = 'Saving settings…';
   try {
-    const data = await requestSettings(scope === 'cleanup'
-      ? { name: 'cleanupAfterMerge', scope: 'tracker', value }
-      : { name: 'maxIssuesPerWave', scope, value });
+    const waveLimit = scope === 'tracker' || scope === 'roadmap';
+    const data = await requestSettings(waveLimit
+      ? { name: 'maxIssuesPerWave', scope, value }
+      : { name: scope, scope: 'tracker', value });
     showSettings(data, scope);
-    if (scope !== 'cleanup') feed.settings(data.maxIssuesPerWave.effective);
+    if (waveLimit) feed.settings(data.maxIssuesPerWave.effective);
     settingsStatus.textContent = 'Settings saved.';
   } catch (error) {
     settingsStatus.textContent = error.name === 'TimeoutError' ? 'Could not reach the tracker.' : error.message;
@@ -1238,9 +1243,13 @@ async function saveSettings(scope, value) {
   }
 }
 
+document.getElementById('merge-settings-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  saveSettings('mergeMethod', mergeDefault.value);
+});
 document.getElementById('cleanup-settings-form').addEventListener('submit', (event) => {
   event.preventDefault();
-  saveSettings('cleanup', cleanupDefault.checked);
+  saveSettings('cleanupAfterMerge', cleanupDefault.checked);
 });
 document.getElementById('tracker-default-form').addEventListener('submit', (event) => {
   event.preventDefault();

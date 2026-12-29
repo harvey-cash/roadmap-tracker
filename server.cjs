@@ -146,8 +146,9 @@ function service({
     repo?.visibility === 'PUBLIC' || allowed.has(repo?.nameWithOwner?.toLowerCase());
   const canShareRequestedRepository = (repo, requested) =>
     repo?.nameWithOwner?.toLowerCase() === requested.repository && canShare(repo);
-  const merger = mergePullRequests && githubAuth ? createPullRequestMerger(githubAuth, githubMergeFetch) : null;
   const settings = openSettings(join(cacheDir, 'settings.json'));
+  const mergeMethod = () => settings.get('mergeMethod').trackerDefault;
+  const merger = mergePullRequests && githubAuth ? createPullRequestMerger(githubAuth, githubMergeFetch, mergeMethod) : null;
   const launcher = openCodexLauncher(codex, {
     lookupIssue, cacheDir, ...codexRuntime, getLaunchSettings: (url) => settings.getCodexSettings(url).effective,
   });
@@ -296,19 +297,24 @@ function service({
       const run = await launcher.get(pathname.slice('/codex-runs/'.length));
       return run ? [200, run] : [404, { error: 'Codex run unavailable.' }];
     }
-    if (req.method !== 'POST' || pathname !== '/codex-runs')
+    const stop = pathname === '/codex-runs/stop';
+    if (req.method !== 'POST' || (!stop && pathname !== '/codex-runs'))
       return [405, { error: 'Unsupported Codex launcher request.' }];
     if (!sameOrigin(req) || req.headers.origin !== 'https://' + host)
-      return [403, { error: 'Send Codex starts from the tracker origin.' }];
+      return [403, { error: 'Send Codex requests from the tracker origin.' }];
     if (req.headers['content-type'] !== 'application/json')
       return [415, { error: 'Send the issue URL as JSON.' }];
     const [status, data] = await readJson(req);
     if (status === 413) return [413, { error: 'The Codex submission is too long.' }];
-    const issue = data && typeof data.issue === 'string' && Object.keys(data).length === 1 &&
-      parseIssueUrl(data.issue.trim());
+    const fields = stop ? ['issue', 'id', 'threadId', 'turnId'] : ['issue'];
+    if (!data || Object.keys(data).length !== fields.length ||
+        !fields.every((key) => typeof data[key] === 'string' && data[key]))
+      return [400, { error: 'Invalid Codex request.' }];
+    const issue = parseIssueUrl(data.issue.trim());
     if (!issue) return [400, { error: 'Send a GitHub issue URL.' }];
     if (!codexBoardIssue(searchParams, issue))
       return [404, { error: 'Codex is unavailable for this roadmap issue.' }];
+    if (stop) return launcher.stop(issue.url, data);
     return launcher.start(issue, canShareRequestedRepository, req.headers['x-codex-settings']);
   }
 
@@ -413,6 +419,7 @@ function service({
 
   const roadmapSettings = (url) => ({
     roadmap: url,
+    mergeMethod: mergeMethod(),
     cleanupAfterMerge: settings.get('cleanupAfterMerge').trackerDefault,
     maxIssuesPerWave: settings.get('maxIssuesPerWave', 'roadmap', url),
   });
@@ -433,7 +440,8 @@ function service({
     if (!definition || (override ? definition.issueScope !== scope : scope !== 'tracker'))
       return [400, { error: 'Choose a supported setting and scope.' }];
     if (!(override && value === null) && !isSettingValue(definition, value))
-      return [400, { error: name === 'cleanupAfterMerge' ? 'Choose true or false.' :
+      return [400, { error: name === 'mergeMethod' ? 'Choose a supported merge method.' :
+        name === 'cleanupAfterMerge' ? 'Choose true or false.' :
         `Enter a whole number from ${definition.min} to ${definition.max}.` }];
     try {
       await settings.save(name, value, override ? url : undefined);

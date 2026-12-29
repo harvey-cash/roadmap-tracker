@@ -1,4 +1,5 @@
 import { action, addIcon, svg } from './actions.mjs';
+import { mergeMethods, unavailableMethod } from './settings.mjs';
 
 const mergePath = '/pull-request-merges';
 const changed = new Set([
@@ -106,13 +107,18 @@ function createMergeResults() {
   };
 }
 
+function matchesPreview(data, target) {
+  return data?.pullRequest?.toLowerCase() === target.pullRequest.toLowerCase() &&
+    data.head === target.head && data.base === target.base && Array.isArray(data.methods);
+}
+
 export function createMergeActions(refresh, requestSettings, checkAuth) {
   const dialog = document.getElementById('merge-dialog');
   const form = document.getElementById('merge-form');
   const pullLink = document.getElementById('merge-pull');
   const base = document.getElementById('merge-base');
   const head = document.getElementById('merge-head');
-  const method = document.getElementById('merge-method');
+  const repo = document.getElementById('merge-repo');
   const cleanup = document.getElementById('merge-cleanup');
   const error = document.getElementById('merge-error');
   const submit = document.getElementById('confirm-merge');
@@ -129,40 +135,54 @@ export function createMergeActions(refresh, requestSettings, checkAuth) {
     if (busy) event.preventDefault();
   });
 
-  async function open(trigger, target, methods, label) {
+  async function open(trigger, target, title, label) {
     selection = { trigger, target, label };
     pullLink.href = target.pullRequest;
-    pullLink.textContent = label;
+    const [, owner, name, , number] = new URL(target.pullRequest).pathname.split('/');
+    pullLink.textContent = (title || 'Pull request') + ' #' + number;
+    repo.textContent = owner + '/' + name;
     base.textContent = target.base;
     head.textContent = target.head;
-    method.replaceChildren(...methods.map((value) => new Option(value, value)));
     error.textContent = '';
     cleanup.checked = false;
     submit.disabled = cleanup.disabled = true;
     submit.ariaBusy = 'true';
     dialog.showModal();
+    dialog.querySelector('.merge-review').scrollTop = 0;
     dialog.addEventListener('close', () => {
       if (!trigger.isConnected) document.getElementById('detail-link')?.focus({ preventScroll: true });
     }, { once: true });
     const current = selection;
-    const settings = await requestSettings().catch(() => null);
+    const [settings, { ok, data }] = await Promise.all([
+      requestSettings().catch(() => null),
+      requestMerge(mergePath + '/preview', target),
+    ]);
     if (current !== selection || !dialog.open) return;
-    if (!settings) error.textContent = 'Could not load settings. Cleanup defaults to off.';
-    cleanup.checked = settings?.cleanupAfterMerge === true;
+    if (ok && matchesPreview(data, target) && data.title) pullLink.textContent = data.title + ' #' + number;
     submit.ariaBusy = 'false';
-    submit.disabled = cleanup.disabled = false;
+    cleanup.checked = settings?.cleanupAfterMerge === true;
+    if (!mergeMethods.has(settings?.mergeMethod)) {
+      error.textContent = 'Could not load the merge method. Reopen this dialog to try again.';
+    } else if (!ok || !matchesPreview(data, target)) {
+      error.textContent = data?.error || 'Could not verify merge readiness. Refresh and try again.';
+    } else if (!data.methods.includes(settings.mergeMethod)) {
+      error.textContent = unavailableMethod(settings.mergeMethod);
+    } else {
+      selection.mergeMethod = settings.mergeMethod;
+      submit.disabled = cleanup.disabled = false;
+    }
   }
 
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     if (!selection || busy || submit.disabled) return;
-    busy = submit.disabled = cancel.disabled = cleanup.disabled = method.disabled = true;
+    busy = submit.disabled = cancel.disabled = cleanup.disabled = true;
     error.textContent = '';
     submit.ariaBusy = 'true';
     submit.lastChild.textContent = 'Merging…';
-    const { trigger, target, label } = selection;
-    const { ok, data } = await requestMerge(mergePath, { ...target, mergeMethod: method.value, cleanup: cleanup.checked });
-    busy = cancel.disabled = cleanup.disabled = method.disabled = false;
+    const { trigger, target, label, mergeMethod } = selection;
+    const { ok, data } = await requestMerge(mergePath, { ...target, mergeMethod, cleanup: cleanup.checked });
+    busy = cancel.disabled = cleanup.disabled = false;
     submit.ariaBusy = 'false';
     submit.lastChild.textContent = 'Confirm merge';
     if (ok && ['merged', 'already_merged'].includes(data.status)) {
@@ -176,8 +196,9 @@ export function createMergeActions(refresh, requestSettings, checkAuth) {
     } else {
       error.textContent = data.error || 'GitHub did not confirm the merge.';
       const needsRefresh = changed.has(data.code) || !data.code;
-      submit.disabled = needsRefresh || ['unauthorized', 'github_session_rejected'].includes(data.code);
-      if (submit.disabled) trigger.remove();
+      const removeTrigger = needsRefresh || ['unauthorized', 'github_session_rejected'].includes(data.code);
+      submit.disabled = removeTrigger || data.code === 'merge_method_blocked';
+      if (removeTrigger) trigger.remove();
       if (needsRefresh) refresh();
       error.focus({ preventScroll: true });
     }
@@ -207,8 +228,7 @@ export function createMergeActions(refresh, requestSettings, checkAuth) {
       progress.remove();
       if (!row.isConnected) return;
       if (merged.has(identity)) continue;
-      if (!ok || data?.pullRequest?.toLowerCase() !== identity ||
-          data.head !== target.head || data.base !== target.base || !data.methods?.length) {
+      if (!ok || !matchesPreview(data, target)) {
         if (data?.code === 'disabled') continue;
         const message = element('span', row, 'warning', data?.error || 'Could not verify merge readiness.');
         if (data?.code === 'unauthorized') {
@@ -231,7 +251,7 @@ export function createMergeActions(refresh, requestSettings, checkAuth) {
       button.type = 'button';
       button.dataset.mergePull = identity;
       button.setAttribute('aria-label', 'Merge PR · ' + label);
-      button.addEventListener('click', () => open(button, target, data.methods, label));
+      button.addEventListener('click', () => open(button, target, data.title, label));
       position();
     }
   };

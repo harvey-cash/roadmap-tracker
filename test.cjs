@@ -96,7 +96,15 @@ test('Codex starts require authorized issue identity and converge on one active 
   const host = 'tracker.example:9447';
   const login = 'operator@example.com';
   let threadAttempts = 0;
+  let rejectStop = true;
   const app = await appServerFixture(t, dir, {
+    turnInterrupted({ reject }) {
+      if (rejectStop) {
+        rejectStop = false;
+        reject();
+        return false;
+      }
+    },
     threadStarted(_result, _params, reject) {
       if (++threadAttempts === 2) {
         reject();
@@ -205,7 +213,7 @@ test('Codex starts require authorized issue identity and converge on one active 
   assert.equal(first.status, 202);
   const running = await first.json();
   assert.equal(running.id, starting.id);
-  assert.deepEqual(Object.keys(running), ['id', 'issue', 'status', 'threadId', 'chatTitle']);
+  assert.deepEqual(Object.keys(running), ['id', 'issue', 'status', 'threadId', 'chatTitle', 'turnId']);
   assert.equal(running.threadId, 'thread-1');
   assert.match(running.chatTitle, /^Roadmap Tracker · example\/demo#11 · [a-f0-9]{8}$/);
   assert.equal(running.status, 'running');
@@ -232,7 +240,21 @@ test('Codex starts require authorized issue identity and converge on one active 
   assert.match(turnParams.input[0].text, /Use \$orchestrate to deliver the operator-approved GitHub issue https:\/\/github\.com\/example\/demo\/issues\/11\./);
   assert.match(turnParams.input[0].text, /targeting main\./);
   assert.equal(app.turns[0].thread.name, running.chatTitle);
-  app.finish(0);
+  const stop = (changes = {}, auth = headers) => codexRequest('/codex-runs/stop' + query(285), {
+    method: 'POST', via: { socketPath }, headers: auth,
+    body: JSON.stringify({ issue, id: running.id, threadId: running.threadId, turnId: running.turnId, ...changes }),
+  });
+  for (const auth of [anonymous, { ...headers, Origin: 'https://other.example' },
+    { ...headers, 'Sec-Fetch-Site': 'same-site' }])
+    assert.equal((await stop({}, auth)).status, 403);
+  assert.equal((await stop({ turnId: undefined })).status, 400);
+  assert.equal((await stop({ issue: roadmapUrl(99) })).status, 404);
+  for (const changes of [{ issue: roadmapUrl(12) }, { id: 'old' }, { threadId: 'other' }, { turnId: 'later' }])
+    assert.equal((await stop(changes)).status, 409);
+  // Desktop has moved on without sending a completion notification.
+  app.turns[0].turn.status = 'completed';
+  app.turns[0].thread.turns.push({ id: 'later', status: 'inProgress' });
+  assert.equal((await stop()).status, 409);
   await waitForRun(async () => (await status(running.id)).json(), 'completed');
   assert.partialDeepStrictEqual(await (await boardStatus(issue)).json(),
     { available: true, authMode: 'tailscale', run: { ...running, status: 'completed' } });
@@ -272,8 +294,16 @@ test('Codex starts require authorized issue identity and converge on one active 
     [restarted.id]);
   assert.equal((await (await submit(issue)).json()).id, restarted.id);
   assert.equal(app.turns.length, 2);
-  app.finish(1, 'failed');
-  await waitForRun(async () => (await status(restarted.id)).json(), 'failed');
+  assert.equal((await stop()).status, 409);
+  assert.equal(app.requests.some(({ method }) => method === 'turn/interrupt'), false);
+  const { id, threadId, turnId } = restarted;
+  assert.equal((await stop({ id, threadId, turnId })).status, 503);
+  assert.equal((await (await status(id)).json()).status, 'running');
+  assert.equal((await stop({ id, threadId, turnId })).status, 202);
+  await waitForRun(async () => (await status(id)).json(), 'interrupted');
+  assert.deepEqual(app.requests.filter(({ method }) => method === 'turn/interrupt').map((r) => r.params),
+    [{ threadId, turnId }, { threadId, turnId }]);
+  assert.equal(app.turns[0].thread.turns.at(-1).status, 'inProgress');
 });
 
 test('Codex Tailscale authorization requires the private Serve socket, exact login and origin', async (t) => {
@@ -1346,12 +1376,17 @@ test('given shared settings, when edited concurrently, then canonical roadmap ov
     trackerDefault, override, effective: override ?? trackerDefault,
   });
 
-  assert.deepEqual(await get(origin, 285), { roadmap: roadmapUrl(285), cleanupAfterMerge: false, maxIssuesPerWave: waveSetting(5) });
-  const cleanup = (scope, value) => fetch(origin + canonical, {
+  assert.deepEqual(await get(origin, 285), { roadmap: roadmapUrl(285), mergeMethod: 'merge', cleanupAfterMerge: false, maxIssuesPerWave: waveSetting(5) });
+  const preference = (name, scope, value) => fetch(origin + canonical, {
     method: 'POST',
     headers: { Origin: origin, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name: 'cleanupAfterMerge', scope, value }),
+    body: JSON.stringify({ name, scope, value }),
   });
+  const cleanup = (scope, value) => preference('cleanupAfterMerge', scope, value);
+  assert.equal((await preference('mergeMethod', 'roadmap', 'merge')).status, 400);
+  for (const invalid of ['octopus', null, false, ['merge']])
+    assert.equal((await preference('mergeMethod', 'tracker', invalid)).status, 400);
+  assert.equal((await preference('mergeMethod', 'tracker', 'rebase')).status, 200);
   assert.equal((await cleanup('roadmap', true)).status, 400);
   assert.equal((await cleanup('tracker', 'false')).status, 400);
   assert.equal((await cleanup('tracker', true)).status, 200);
@@ -1377,7 +1412,7 @@ test('given shared settings, when edited concurrently, then canonical roadmap ov
   const settingsFile = join(dir, 'settings.json');
   const saved = await fs.readFile(settingsFile, 'utf8');
   assert.deepEqual(JSON.parse(saved), {
-    defaults: { cleanupAfterMerge: true, maxIssuesPerWave: 3 },
+    defaults: { mergeMethod: 'rebase', cleanupAfterMerge: true, maxIssuesPerWave: 3 },
     overrides: {
       [roadmapUrl(285)]: { maxIssuesPerWave: 8 },
       [roadmapUrl(282)]: { maxIssuesPerWave: 1 },
@@ -1396,6 +1431,7 @@ test('given shared settings, when edited concurrently, then canonical roadmap ov
   assert.deepEqual((await (await patch('roadmap', null, alias)).json()).maxIssuesPerWave, waveSetting(3));
 
   const restarted = await start(t, options);
+  assert.equal((await get(restarted, 282)).mergeMethod, 'rebase');
   assert.equal((await get(restarted, 282)).cleanupAfterMerge, true);
   assert.deepEqual((await get(restarted, 285)).maxIssuesPerWave, waveSetting(3));
   assert.deepEqual((await get(restarted, 282)).maxIssuesPerWave, waveSetting(3, 1));
@@ -1767,7 +1803,7 @@ test('GitHub App user OAuth binds merge authorization to the browser, approved a
       }
       assert.equal(url, mergeApi);
       assert.equal(options.method, 'PUT');
-      assert.deepEqual(JSON.parse(options.body), { sha: mergeHead, merge_method: 'squash' });
+      assert.deepEqual(JSON.parse(options.body), { sha: mergeHead, merge_method: 'merge' });
       writes++;
       return Response.json({ merged: true, sha: mergeCommit });
     },
@@ -2037,7 +2073,7 @@ const mergeRepository = { nameWithOwner: 'example/demo', visibility: 'PUBLIC' };
 
 function mergeFixture() {
   const candidate = {
-    number: 50, state: 'OPEN', isDraft: false, headRefOid: mergeHead, baseRefName: 'main',
+    number: 50, title: 'Example change', state: 'OPEN', isDraft: false, headRefOid: mergeHead, baseRefName: 'main',
     baseRepository: mergeRepository, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN',
     reviewDecision: null, mergeCommit: null,
     statusCheckRollup: { state: 'SUCCESS', commit: { oid: mergeHead }, contexts: { totalCount: 2 } },
@@ -2048,7 +2084,7 @@ function mergeFixture() {
     }]),
   };
   const repository = {
-    ...mergeRepository, defaultBranchRef: { name: 'main' }, mergeCommitAllowed: false,
+    ...mergeRepository, defaultBranchRef: { name: 'main' }, mergeCommitAllowed: true,
     squashMergeAllowed: true, rebaseMergeAllowed: true, pullRequest: candidate,
   };
   return { candidate, repository };
@@ -2204,13 +2240,17 @@ test('server merge authorizes the exact registered roadmap issue and linked gree
   const authorization = { userId: 42, login: 'approved-user', token: 'ghu_merge_fixture' };
   const headers = { 'Content-Type': 'application/json', Cookie: 'fixture-auth=ok' };
   let current = true;
+  const cacheDir = await fs.mkdtemp(join(tmpdir(), 'tracker-merge-settings-'));
+  t.after(() => fs.rm(cacheDir, { recursive: true, force: true }));
+  repository.mergeCommitAllowed = false;
+  let duringCheck;
   let verifyError = false;
   let outcome = 200;
   let pause;
   const queries = [];
   const mutations = [];
   const origin = await start(t, {
-    mergePullRequests: true,
+    cacheDir, mergePullRequests: true,
     githubAuth: {
       authorizeMerge: async (req, target) => {
         assert.equal(target, 'example/demo');
@@ -2229,6 +2269,7 @@ test('server merge authorizes the exact registered roadmap issue and linked gree
         assert.deepEqual(query.variables, { owner: 'example', name: 'demo', number: 50, after: null });
         assert.equal(options.method, 'POST');
         queries.push(query);
+        if (duringCheck) await duringCheck();
         if (verifyError) throw Error('private provider details');
         return Response.json({ data: { repository } });
       }
@@ -2307,7 +2348,7 @@ test('server merge authorizes the exact registered roadmap issue and linked gree
 
   const preview = endpoint + '/preview';
   assert.deepEqual(await submit({ ...mergeDestination, base: 'main' }, {}, preview), [
-    200, { pullRequest: mergeDestination.pullRequest, head: mergeHead, base: 'main', methods: ['squash', 'rebase'] },
+    200, { pullRequest: mergeDestination.pullRequest, title: 'Example change', head: mergeHead, base: 'main', methods: ['squash', 'rebase'] },
   ]);
   assert.equal((await submit(mergeDestination, { Cookie: '' }, preview))[1].code, 'unauthorized');
   assert.equal((await submit({ ...mergeDestination, base: 'release' }, {}, preview))[1].code, 'stale_base');
@@ -2315,7 +2356,8 @@ test('server merge authorizes the exact registered roadmap issue and linked gree
   assert.equal(mutations.length, 0);
 
   await rejects('invalid_request', { ...mergeDestination, mergeMethod: 'octopus' });
-  await rejects('merge_blocked', { ...mergeDestination, mergeMethod: 'merge' });
+  await rejects('merge_method_blocked', { ...mergeDestination, mergeMethod: 'merge' });
+  assert.match((await submit())[1].error, /Merge commit.*Settings → Pull requests/);
   assert.equal(mutations.length, 0);
 
   // Both methods are enabled in the repository, but the branch accepts squash only.
@@ -2324,7 +2366,18 @@ test('server merge authorizes the exact registered roadmap issue and linked gree
   assert.deepEqual(mutations, [{ sha: mergeHead, merge_method: 'merge' }]);
   outcome = 409;
   const squash = { ...mergeDestination, mergeMethod: 'squash' };
-  await rejects('stale_head', squash);
+  await rejects('merge_method_blocked', squash);
+  const setMethod = async (value) => {
+    const [status] = await submit({ name: 'mergeMethod', scope: 'tracker', value }, {}, origin + '/settings' + query(285));
+    assert.equal(status, 200);
+  };
+  await setMethod('squash');
+  duringCheck = () => setMethod('rebase');
+  assert.match((await submit(squash))[1].error, /changed.*Settings → Pull requests/);
+  duringCheck = null;
+  assert.equal(mutations.length, 1);
+  await setMethod('squash');
+  await rejects('stale_head');
   outcome = 502;
   await rejects('merge_outcome_unknown', squash);
   outcome = 401;
