@@ -32,6 +32,7 @@ const files = new Map([
   ['/sheet.mjs', ['sheet.mjs', 'text/javascript']],
   ['/tracker.mjs', ['tracker.mjs', 'text/javascript']],
   ['/merge-card.mjs', ['merge-card.mjs', 'text/javascript']],
+  ['/codex-settings.mjs', ['codex-settings.mjs', 'text/javascript']],
   ['/codex-card.mjs', ['codex-card.mjs', 'text/javascript']],
   ['/waves.mjs', ['waves.mjs', 'text/javascript']],
   ['/settings.mjs', ['settings.mjs', 'text/javascript']],
@@ -141,7 +142,7 @@ function service({
   const merger = mergePullRequests && githubAuth ? createPullRequestMerger(githubAuth, githubMergeFetch) : null;
   const settings = openSettings(join(cacheDir, 'settings.json'));
   const launcher = openCodexLauncher(codex, {
-    lookupIssue, cacheDir, ...codexRuntime, getDefaults: settings.getCodexDefaults,
+    lookupIssue, cacheDir, ...codexRuntime, getLaunchSettings: (url) => settings.getCodexSettings(url).effective,
   });
   const tailscale = codex && createTailscaleIngress(codex.tailscale ?? {}, host, handleRequest);
   const registryFile = join(cacheDir, 'roadmaps.json');
@@ -297,10 +298,10 @@ function service({
     if (!issue) return [400, { error: 'Send a GitHub issue URL.' }];
     if (!codexBoardIssue(searchParams, issue))
       return [404, { error: 'Codex is unavailable for this roadmap issue.' }];
-    return launcher.start(issue, canShareRequestedRepository);
+    return launcher.start(issue, canShareRequestedRepository, req.headers['x-codex-settings']);
   }
 
-  async function codexSettingsResponse(req, pathname, tailscaleAuthorized) {
+  async function codexSettingsResponse(req, { pathname, searchParams }, tailscaleAuthorized) {
     if (!launcher) return [404, { error: 'Codex launching is disabled.' }];
     if (!tailscaleAuthorized || ['cross-site', 'same-site'].includes(req.headers['sec-fetch-site']))
       return [403, { error: 'Codex settings require operator authorization.' }];
@@ -312,22 +313,30 @@ function service({
         return [503, { error: 'Could not load Codex models.' }];
       }
     }
-    if (req.method === 'GET') return [200, settings.getCodexDefaults()];
+    let issue;
+    if (pathname === '/codex-issue-settings') {
+      const issues = searchParams.getAll('issue');
+      issue = issues.length === 1 && parseIssueUrl(issues[0]);
+      if (!issue || !codexBoardIssue(searchParams, issue))
+        return [404, { error: 'Codex is unavailable for this roadmap issue.' }];
+    }
+    const current = () => issue ? settings.getCodexSettings(issue.url) : settings.getCodexDefaults();
+    if (req.method === 'GET') return [200, current()];
     if (req.method !== 'POST') return [405, { error: 'Unsupported Codex settings request.' }];
     if (req.headers.origin !== 'https://' + host)
       return [403, { error: 'Change Codex settings from the tracker origin.' }];
     if (req.headers['content-type'] !== 'application/json')
-      return [415, { error: 'Send the Codex defaults as JSON.' }];
-    const [status, defaults] = await readJson(req);
+      return [415, { error: 'Send the Codex settings as JSON.' }];
+    const [status, values] = await readJson(req);
     if (status === 413) return [413, { error: 'The settings submission is too long.' }];
-    if (!isCodexDefaults(defaults))
-      return [400, { error: 'Enter a valid model ID and reasoning effort, or inherit from Codex.' }];
+    if (!isCodexDefaults(values))
+      return [400, { error: 'Enter a valid model ID and reasoning effort, or inherit.' }];
     try {
-      await settings.saveCodexDefaults(defaults);
+      await settings.saveCodexSettings(values, issue?.url);
     } catch {
-      return [503, { error: 'Could not save Codex defaults. Check tracker storage and try again.' }];
+      return [503, { error: 'Could not save Codex settings. Check tracker storage and try again.' }];
     }
-    return [200, settings.getCodexDefaults()];
+    return [200, current()];
   }
 
   async function mergeResponse(req, preview, retry, tailscaleAuthorized) {
@@ -536,8 +545,8 @@ function service({
     }
     try {
       const url = new URL(req.url, 'http://localhost');
-      if (url.pathname === '/codex-settings' || url.pathname === '/codex-models') {
-        const [status, body] = await codexSettingsResponse(req, url.pathname, tailscaleAuthorized);
+      if (url.pathname === '/codex-settings' || url.pathname === '/codex-issue-settings' || url.pathname === '/codex-models') {
+        const [status, body] = await codexSettingsResponse(req, url, tailscaleAuthorized);
         res.writeHead(status, { 'Content-Type': 'application/json' });
         return res.end(JSON.stringify(body));
       }

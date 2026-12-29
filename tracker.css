@@ -443,6 +443,17 @@ button[aria-busy='true']::before {
   font: inherit;
 }
 
+.codex-issue-settings fieldset {
+  min-width: 0;
+  margin: 8px 0;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+}
+
+.launch p { overflow-wrap: anywhere; }
+.launch p:empty { display: none; }
+
+.codex-issue-settings select,
 #codex-settings-form fieldset > select {
   display: block;
   max-width: 100%;

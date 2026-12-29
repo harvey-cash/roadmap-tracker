@@ -1570,6 +1570,7 @@ test('issue details authorize a Codex start and recover the exact run without re
 
   await openCard(1);
   await start.click();
+  await expect(detail.getByText('Model: Codex configuration · Reasoning effort: Codex configuration')).toBeVisible();
   await expect(detail.getByText('Start Codex for example/demo#1?')).toBeVisible();
   await expect(confirm).toBeFocused();
   await check.click();
@@ -1647,7 +1648,11 @@ test('Tailscale operators confirm a Codex launch and recover the run without a t
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
   const { host, socketPath, operator, setLogin } = await codexBrowserIngress(t, dir);
   const roadmap = 'https://github.com/example/demo/issues/285';
-  const app = await appServerFixture(t, dir);
+  const app = await appServerFixture(t, dir, {
+    listModels({ reply }) {
+      reply({ data: [{ model: 'demo-v2', displayName: 'Demo Two' }], nextCursor: null });
+    },
+  });
   const server = service({
     host, roadmaps: [roadmap], cacheDir: dir,
     read: async ({ number, path }) => ({ number, path, issues: [makeIssue(1)], external: [] }),
@@ -1674,7 +1679,7 @@ test('Tailscale operators confirm a Codex launch and recover the run without a t
   t.after(() => closeTestServer(server));
   const browser = await chromium.launch();
   t.after(() => browser.close());
-  const page = await browser.newPage();
+  const page = await browser.newPage({ viewport: { width: 375, height: 812 } });
   const starts = [];
   page.on('request', (req) => {
     if (req.method() === 'POST' && new URL(req.url()).pathname === '/codex-runs') starts.push(req);
@@ -1685,8 +1690,32 @@ test('Tailscale operators confirm a Codex launch and recover the run without a t
   const detail = page.getByRole('region', { name: 'Issue details' });
   const action = detail.getByRole('button', { name: 'Start with Codex' });
   const feedback = detail.getByRole('status');
+  await page.evaluate(async () => {
+    await fetch('/codex-settings', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: 'default-model', reasoningEffort: 'high' }),
+    });
+  });
   await card.press('Enter');
+  const edit = detail.getByRole('button', { name: 'Issue settings' });
+  const model = detail.getByLabel('Issue model');
+  const effort = detail.getByLabel('Issue reasoning effort');
+  const save = detail.getByRole('button', { name: 'Save overrides' });
+  await edit.click();
+  await expect(detail.getByText('Inherited · Model: default-model · Reasoning effort: high')).toBeVisible();
+  await expect(model.locator('option')).toHaveText(['Inherit · default-model', 'Demo Two']);
+  await model.selectOption('demo-v2');
+  await effort.selectOption('medium');
+  await save.click();
+  await expect(edit).toBeVisible();
+  await page.reload();
+  await edit.click();
+  await expect(model).toHaveValue('demo-v2');
+  await expect(effort).toHaveValue('medium');
+  await effort.selectOption('');
+  await save.click();
   await action.click();
+  await expect(detail.getByText('Model: demo-v2 · Reasoning effort: high', { exact: true })).toBeVisible();
   await expect(detail.getByText('Start Codex for example/demo#1?')).toBeVisible();
   await expect(detail.getByLabel('Codex operator token')).toHaveCount(0);
   await expect(detail.getByText(/full access to host files and network without command approval prompts/)).toBeVisible();
@@ -1695,7 +1724,10 @@ test('Tailscale operators confirm a Codex launch and recover the run without a t
   await expect(feedback).toHaveText(/Codex started · Run /);
   const runReference = (await feedback.textContent()).split(' · Run ')[1];
   assert.equal(app.turns.length, 1);
+  assert.equal(app.turns[0].params.model, 'demo-v2');
+  assert.equal(app.turns[0].params.effort, 'high');
   assert.equal(starts.length, 1);
+  assert.equal(starts[0].headers()['x-codex-settings'], '["demo-v2","high"]');
   assert.equal(starts[0].headers().authorization, undefined);
   assert.equal(new URL(starts[0].url()).searchParams.get('roadmap'), roadmap);
   assert.deepEqual(starts[0].postDataJSON(), { issue: 'https://github.com/example/demo/issues/1' });
@@ -1705,12 +1737,21 @@ test('Tailscale operators confirm a Codex launch and recover the run without a t
   assert.equal(starts.length, 1);
   assert.equal(app.turns.length, 1);
 
+  await edit.click();
+  await detail.getByRole('button', { name: 'Clear overrides' }).click();
+  await edit.click();
+  await expect(model).toHaveValue('');
+  await expect(effort).toHaveValue('');
+  await expect(feedback).toHaveText('Codex is already running · Run ' + runReference);
+  assert.equal(app.turns.length, 1);
+
   setLogin('outsider@example.com');
   const unavailable = page.waitForResponse((response) => new URL(response.url()).pathname === '/codex-runs');
   await page.reload();
   await expect(card).toBeVisible();
   assert.deepEqual(await (await unavailable).json(), { available: false });
   await expect(action).toBeHidden();
+  await expect(edit).toBeHidden();
   await expect(feedback).toBeHidden();
 });
 

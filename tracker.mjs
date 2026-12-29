@@ -3,7 +3,8 @@ import { attention, noteRun, reviewPull } from './attention.mjs';
 import { routeDependencies } from './dependencies.mjs';
 import { issueDescription, sheetControls } from './sheet.mjs';
 import { isWaveComplete, schedule } from './waves.mjs';
-import { codexReasoningEfforts, maxIssuesPerWave } from './settings.mjs';
+import { maxIssuesPerWave } from './settings.mjs';
+import { codexSelectors, requestCodexSettings } from './codex-settings.mjs';
 import { addCodexAction } from './codex-card.mjs';
 import { createMergeActions } from './merge-card.mjs';
 import { createTabs, roadmapLabel } from './tabs.mjs';
@@ -1113,11 +1114,8 @@ const cleanupDefault = document.getElementById('cleanup-default');
 const sharedFields = settingsDialog.querySelectorAll('fieldset:not(#codex-settings-form fieldset)');
 let loadedSettings;
 let loadedCodexSettings;
-let modelCatalog;
+const showCodexSelectors = codexSelectors(codexModel, codexModelStatus, retryCodexModels, codexEffort);
 let settingsBusy = false;
-
-for (const effort of codexReasoningEfforts)
-  codexEffort.add(new Option(effort, effort));
 
 for (const field of [defaultLimit, overrideLimit]) {
   field.min = maxIssuesPerWave.min;
@@ -1145,69 +1143,9 @@ async function requestSettings(change) {
   return data;
 }
 
-async function requestCodexSettings(defaults) {
-  const response = await fetch('/codex-settings', {
-    method: defaults ? 'POST' : 'GET',
-    headers: defaults ? { 'Content-Type': 'application/json' } : {},
-    body: defaults ? JSON.stringify(defaults) : undefined,
-    signal: AbortSignal.timeout(10000),
-  });
-  if (!defaults && [403, 404].includes(response.status)) return null;
-  const data = await response.json();
-  if (!response.ok) throw Error(data.error || 'Codex settings are unavailable. Try again.');
-  return data;
-}
-
-function showCodexModels(selected) {
-  const { models, loading, error } = modelCatalog;
-  const saved = loadedCodexSettings.model;
-  const missing = saved && !models.some(({ model }) => model === saved);
-  codexModel.replaceChildren(new Option('Inherit from Codex', ''));
-  if (missing) codexModel.add(new Option(saved + ' (saved)', saved));
-  for (const { model, displayName } of models)
-    codexModel.add(new Option(displayName, model));
-  if (selected && selected !== saved && !models.some(({ model }) => model === selected))
-    codexModel.add(new Option(selected + ' (not listed)', selected));
-  codexModel.value = selected;
-  codexModel.disabled = loading;
-  codexModelStatus.textContent = loading ? 'Loading Codex models…' :
-    error || (missing ? 'The saved model is no longer listed.' : '');
-  retryCodexModels.hidden = loading || !codexModelStatus.textContent;
-}
-
-async function loadCodexModels(selected) {
-  const catalog = modelCatalog = { models: [], loading: true };
-  showCodexModels(selected);
-  try {
-    const response = await fetch('/codex-models', { signal: AbortSignal.timeout(10000) });
-    if (!response.ok) throw Error();
-    const { models } = await response.json();
-    if (!models.length) catalog.error = 'Codex returned no available models.';
-    catalog.models = models;
-  } catch {
-    catalog.error = 'Could not load Codex models.';
-  }
-  // The operator can close and reopen Settings while discovery is in flight.
-  if (catalog !== modelCatalog) return;
-  catalog.loading = false;
-  showCodexModels(codexModel.value);
-}
-
-retryCodexModels.addEventListener('click', () => loadCodexModels(codexModel.value));
-
 function showCodexSettings(defaults) {
   loadedCodexSettings = defaults;
-  if (!defaults) {
-    modelCatalog = null;
-    codexModel.replaceChildren();
-    codexModelStatus.textContent = '';
-    retryCodexModels.hidden = true;
-  } else if (modelCatalog) {
-    showCodexModels(defaults.model ?? '');
-  } else {
-    loadCodexModels(defaults.model ?? '');
-  }
-  codexEffort.value = defaults?.reasoningEffort ?? '';
+  showCodexSelectors(defaults);
   codexSettingsForm.hidden = !defaults;
 }
 

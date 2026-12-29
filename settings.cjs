@@ -30,6 +30,12 @@ function loadSettings(path) {
   checkValues(data?.defaults);
   if (Object.hasOwn(data, 'codexDefaults') && !isCodexDefaults(data.codexDefaults))
     throw Error('Invalid Codex defaults');
+  if (Object.hasOwn(data, 'codexOverrides')) {
+    for (const [url, values] of entries(data.codexOverrides)) {
+      if (parseIssueUrl(url)?.url !== url || !isCodexDefaults(values))
+        throw Error('Invalid Codex issue override');
+    }
+  }
   for (const [url, values] of entries(data.overrides)) {
     if (parseIssueUrl(url)?.url !== url) throw Error('Invalid tracker settings issue URL');
     checkValues(values, true);
@@ -81,13 +87,26 @@ function openSettings(path) {
     return { model: null, reasoningEffort: null, ...data.codexDefaults };
   }
 
-  function saveCodexDefaults(defaults) {
+  function getCodexSettings(url) {
+    const trackerDefault = getCodexDefaults();
+    const override = data.codexOverrides?.[url] ?? { model: null, reasoningEffort: null };
+    const effective = {
+      model: override.model ?? trackerDefault.model,
+      reasoningEffort: override.reasoningEffort ?? trackerDefault.reasoningEffort,
+    };
+    return { trackerDefault, override, effective };
+  }
+
+  function saveCodexSettings(values, url) {
     return update((next) => {
-      next.codexDefaults = defaults;
+      if (!url) next.codexDefaults = values;
+      else if (values.model === null && values.reasoningEffort === null)
+        delete next.codexOverrides?.[url];
+      else (next.codexOverrides ??= {})[url] = values;
     });
   }
 
-  return { get, save, getCodexDefaults, saveCodexDefaults };
+  return { get, save, getCodexDefaults, getCodexSettings, saveCodexSettings };
 }
 
 module.exports = { openSettings };

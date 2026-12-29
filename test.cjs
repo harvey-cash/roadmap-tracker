@@ -1402,7 +1402,7 @@ test('given shared settings, when edited concurrently, then canonical roadmap ov
   assert.deepEqual((await get(restarted, 123)).maxIssuesPerWave, waveSetting(3));
 });
 
-test('Codex launch defaults persist, require trusted Serve, and apply only to new runs', async (t) => {
+async function codexSettingsFixture(t) {
   const dir = await fs.mkdtemp(join(await fs.realpath(tmpdir()), 'tracker-codex-settings-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
   const host = 'tracker.example';
@@ -1430,8 +1430,9 @@ test('Codex launch defaults persist, require trusted Serve, and apply only to ne
   });
   async function startWithSettings(socketPath) {
     const server = service({
-      roadmaps: [roadmapUrl(285)], host, cacheDir: dir,
-      read: async (roadmap) => snapshot(roadmap, [issue(11), issue(12), issue(13)]),
+      roadmaps: [roadmapUrl(285), roadmapUrl(123)], host, cacheDir: dir,
+      read: async (roadmap) => snapshot(roadmap, roadmap.number === 285
+        ? [issue(11), issue(12), issue(13)] : [issue(11), issue(14), issue(15, [], { closed: true })]),
       codex: {
         tailscale: { socketPath, users: [operator] }, appServerSocket: app.socketPath,
         repositories: { 'example/demo': { checkout: dir, base: 'main' } },
@@ -1480,6 +1481,17 @@ test('Codex launch defaults persist, require trusted Serve, and apply only to ne
   const chosen = { model: 'example/demo-v1', reasoningEffort: 'high' };
   const changed = { model: null, reasoningEffort: 'medium' };
 
+  return {
+    dir, host, auth, entered, release, app, startWithSettings, origin, request, get, save, launch,
+    inherited, chosen, changed, failCatalog() { catalogFails = true; },
+  };
+}
+
+test('Codex launch defaults persist, require trusted Serve, and apply only to new runs', async (t) => {
+  const {
+    dir, host, auth, entered, release, app, startWithSettings, origin, request, get, save, launch,
+    inherited, chosen, changed, failCatalog,
+  } = await codexSettingsFixture(t);
   assert.deepEqual(await get(), [200, inherited]);
   const fakeServe = { ...auth, Host: host };
   assert.equal((await fetch(origin + '/codex-settings', { headers: fakeServe })).status, 403);
@@ -1512,7 +1524,7 @@ test('Codex launch defaults persist, require trusted Serve, and apply only to ne
     { limit: 100, includeHidden: false }, { cursor: 'second', limit: 100, includeHidden: false },
   ]);
   assert.deepEqual(await save(chosen), [200, chosen]);
-  catalogFails = true;
+  failCatalog();
   assert.deepEqual(await request('/codex-models'), [503, { error: 'Could not load Codex models.' }]);
   assert.deepEqual(await get(), [200, chosen]);
   await waitForSnapshot(origin, 285, (data) => Boolean(data.roadmap));
@@ -1550,6 +1562,83 @@ test('Codex launch defaults persist, require trusted Serve, and apply only to ne
   assert.equal((await launch(13))[0], 202);
   assert.equal(app.requests.filter(({ method }) => method === 'thread/start')[2].params.model, undefined);
   assert.equal(app.turns[2].params.effort, undefined);
+});
+
+test('Codex issue overrides persist across roadmaps, require operator access and resolve each launch field', async (t) => {
+  const {
+    dir, auth, entered, release, app, startWithSettings, origin, request, save, launch, inherited, chosen, changed,
+  } = await codexSettingsFixture(t);
+  const path = (board, number) => '/codex-issue-settings' + query(board) + '&issue=' + encodeURIComponent(roadmapUrl(number));
+  const shared = path(285, 11);
+  const other = '/codex-issue-settings' + query(123) + '&issue=' +
+    encodeURIComponent('https://github.com/Example/Demo/issues/11/');
+  await Promise.all([285, 123].map((board) => waitForSnapshot(origin, board, (data) => Boolean(data.roadmap))));
+  for (const headers of [
+    { ...auth, 'Tailscale-User-Login': 'outsider@example.com' },
+    { ...auth, 'Sec-Fetch-Site': 'same-site' },
+    { ...auth, 'Sec-Fetch-Site': 'cross-site' },
+  ]) {
+    assert.equal((await request(shared, { headers }))[0], 403);
+    assert.equal((await request(shared, { headers, body: chosen }))[0], 403);
+  }
+  assert.equal((await request(shared, { headers: { ...auth, Origin: 'https://other.example' }, body: chosen }))[0], 403);
+  for (const invalid of [path(285, 14), path(123, 12), path(123, 15), shared + '&issue=bad', '/codex-issue-settings']) {
+    assert.equal((await request(invalid))[0], 404);
+    assert.equal((await request(invalid, { body: chosen }))[0], 404);
+  }
+  for (const body of [{ ...chosen, model: '--bad' }, { ...chosen, reasoningEffort: 'huge' }, { ...chosen, extra: true }])
+    assert.equal((await request(shared, { body }))[0], 400);
+
+  await save(chosen);
+  const modelOnly = { model: 'demo-other', reasoningEffort: null };
+  const expected = [200, {
+    trackerDefault: chosen, override: modelOnly, effective: { ...chosen, model: modelOnly.model },
+  }];
+  assert.deepEqual(await request(shared, { body: modelOnly }), expected);
+  assert.deepEqual(await request(other), expected);
+  assert.deepEqual(await request(path(285, 12)), [200, {
+    trackerDefault: chosen, override: inherited, effective: chosen,
+  }]);
+  const socket = join(dir, 'other.sock');
+  const restarted = await startWithSettings(socket);
+  await waitForSnapshot(restarted, 123, (data) => Boolean(data.roadmap));
+  assert.deepEqual(await request(other, { socket }), expected);
+  const stale = await request('/codex-runs' + query(285), {
+    headers: { ...auth, 'X-Codex-Settings': '[null,null]' }, body: { issue: roadmapUrl(11) },
+  });
+  assert.equal(stale[0], 409);
+  const starting = launch(11);
+  try {
+    await Promise.race([entered.promise, starting.then(() => { throw Error('Launch did not start'); })]);
+    assert.deepEqual(await request(other, { body: changed }), [200, {
+      trackerDefault: chosen, override: changed, effective: { ...chosen, reasoningEffort: 'medium' },
+    }]);
+  } finally {
+    release.resolve();
+  }
+  const [status, run] = await starting;
+  assert.equal(status, 202);
+  assert.equal(app.requests.find(({ method }) => method === 'thread/start').params.model, modelOnly.model);
+  assert.equal(app.turns[0].params.model, modelOnly.model);
+  assert.equal(app.turns[0].params.effort, 'high');
+  app.finish(0);
+  await waitForRun(async () => (await request('/codex-runs/' + run.id))[1], 'completed');
+  const [nextStatus, nextRun] = await launch(11);
+  assert.equal(nextStatus, 202);
+  assert.equal(app.turns[1].params.model, chosen.model);
+  assert.equal(app.turns[1].params.effort, 'medium');
+  assert.deepEqual(await request(shared, { body: inherited }), [200, {
+    trackerDefault: chosen, override: inherited, effective: chosen,
+  }]);
+  app.finish(1);
+  await waitForRun(async () => (await request('/codex-runs/' + nextRun.id))[1], 'completed');
+  assert.equal((await launch(11))[0], 202);
+  assert.equal(app.turns[2].params.model, chosen.model);
+  assert.equal(app.turns[2].params.effort, 'high');
+  await save(inherited);
+  assert.deepEqual(await request(other), [200, {
+    trackerDefault: inherited, override: inherited, effective: inherited,
+  }]);
 });
 
 test('GitHub operator authorization is optional and read-only by default', async (t) => {
