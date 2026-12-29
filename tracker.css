@@ -244,6 +244,8 @@ h1 { margin: 2px 0 0; color: var(--text); font-size: clamp(18px, 4vw, 22px); lin
 }
 #info.expanded { height: var(--sheet-height); }
 #info:not(.expanded) .full { display: none; }
+#info:not(.expanded) .launch.full:has([role='status']:not([hidden])) { display: block; }
+#info:not(.expanded) .launch.full :is(.launch-controls, .codex-issue-settings, .action.settings) { display: none; }
 .sheet-controls {
   position: sticky;
   top: 0;
@@ -326,7 +328,6 @@ h1 { margin: 2px 0 0; color: var(--text); font-size: clamp(18px, 4vw, 22px); lin
    merge. The compact sheet hides those forms on issues with a PR. */
 .action.primary:enabled,
 .ready-to-start .launch-start:enabled,
-.launch:not(.full):not(:has(form:not([hidden]))) .inspect-run:enabled,
 #info:not(.expanded) [data-merge-pull]:enabled,
 #info.expanded:not(:has(form:not([hidden]))) [data-merge-pull]:enabled,
 #info:not(.expanded):not(:has(.pr:not(.full) [data-merge-pull])) .sheet-actions > .action,
@@ -604,3 +605,25 @@ button[aria-busy='true']::before {
   display: inline;
   margin-right: 8px;
 }
+
+.launch-controls { display: flex; align-items: center; flex: auto; }
+.access-shield {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  color: #ff9a55;
+}
+.access-shield [role='tooltip'] {
+  display: none;
+  position: absolute;
+  bottom: 100%;
+  right: 0;
+  white-space: nowrap;
+  background: var(--bg);
+  color: var(--text);
+  padding: 6px 10px;
+  border-radius: 6px;
+}
+.access-shield:is(:hover, :focus) [role='tooltip'] { display: block; }

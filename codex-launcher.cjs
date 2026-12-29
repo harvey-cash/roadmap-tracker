@@ -97,6 +97,7 @@ function publicRun(run) {
   const { id, issue, status, threadId, chatTitle, error } = run;
   return {
     id, issue, status, ...(threadId ? { threadId, chatTitle } : {}),
+    ...(run.turnId ? { turnId: run.turnId } : {}),
     ...(Object.hasOwn(errors, error) ? { error: errors[error][1] } : {}),
   };
 }
@@ -390,6 +391,43 @@ function openCodexLauncher(options, {
     return [202, publicRun(run)];
   }
 
+  async function stop(url, { id, threadId, turnId }) {
+    await ready;
+    const run = active.get(url);
+    const monitor = monitors.get(id);
+    const client = monitor?.client;
+    const stale = [409, { error: 'The selected Codex turn is no longer current.' }];
+    function matches() {
+      return !closed && client && monitor.client === client && active.get(url) === run &&
+        run?.id === id && run.threadId === threadId && run.turnId === turnId &&
+        ['running', 'awaiting-input'].includes(run.status);
+    }
+    if (!matches() || monitor.stopping) return stale;
+    monitor.stopping = true;
+    try {
+      // Desktop can continue the chat before the monitor sees a completion.
+      const { data } = await client.request('thread/turns/list', {
+        threadId, sortDirection: 'desc', limit: 1, itemsView: 'notLoaded',
+      });
+      if (!matches()) return stale;
+      if (!Array.isArray(data) || data.length !== 1 || data[0]?.id !== turnId ||
+          data[0].status !== 'inProgress') {
+        await reconcile(run, client);
+        return stale;
+      }
+      await client.request('turn/interrupt', { threadId, turnId });
+      // An acknowledgement alone doesn't establish how the turn ended.
+      if (matches()) await reconcile(run, client);
+      return [202, publicRun(run)];
+    } catch {
+      // A completion notification also closes the monitor's socket.
+      if (active.get(url) !== run) return [200, publicRun(run)];
+      return [503, { error: 'Could not confirm Stop. Check the run status and try again.' }];
+    } finally {
+      monitor.stopping = false;
+    }
+  }
+
   function latest(url) {
     return active.get(url) || [...runs.values()].findLast((run) => run.issue === url);
   }
@@ -448,7 +486,7 @@ function openCodexLauncher(options, {
         client.close();
       }
     },
-    start,
+    start, stop,
     async cleanup(target, previous) {
       await ready;
       const { repository } = target.issue;

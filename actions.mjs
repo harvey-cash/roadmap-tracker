@@ -7,6 +7,8 @@ const glyphs = {
   you: 'M8 2 14 8 8 14 2 8Z',
   agent: 'M8 2v3m0 6v3M2 8h3m6 0h3M5 5h6v6H5Z',
   start: 'M4 2.5 13 8 4 13.5Z',
+  stop: 'M3 3h10v10H3Z',
+  shield: 'M8 1.5 14 4v4q0 4-6 6.5Q2 12 2 8V4Z M8 5v3m0 2v.1',
   merge: 'M4 5v6m0-6c0 4 4 5 6.5 5M2.5 3.5a1.5 1.5 0 1 0 3 0 1.5 1.5 0 1 0-3 0m0 9a1.5 1.5 0 1 0 3 0 1.5 1.5 0 1 0-3 0M10.5 10a1.5 1.5 0 1 0 3 0 1.5 1.5 0 1 0-3 0',
   refresh: 'M14 2v4h-4m4 0a6 6 0 1 0-.5 5',
   external: 'M9 2h5v5M14 2 7 9M6 3H2v11h11v-4',
