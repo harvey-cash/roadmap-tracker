@@ -12,9 +12,9 @@ export function beginRunRead() {
 function remember(path, run, read) {
   const key = path.toLowerCase();
   const previous = recentRuns.get(key);
-  if (previous?.read.order > read.order) return false;
+  if (previous?.read.order > read.order) return;
   if (run?.id && previous?.id === run.id && previous.updatedAt === run.updatedAt &&
-      previous.observed > run.observed) return false;
+      previous.observed > run.observed) return;
   clearTimeout(previous?.timer);
   const remaining = (run?.freshFor ?? 120000) - (Date.now() - read.at);
   const { id, status, updatedAt, observed, stale, outcome, pullPath, head } = remaining > 0 && run ? run : {};
@@ -30,18 +30,26 @@ function remember(path, run, read) {
 }
 
 export function noteRun(path, run, read) {
-  if (remember(path, run, read)) window.dispatchEvent(new Event('attentionchange'));
+  const changed = remember(path, run, read);
+  if (changed) window.dispatchEvent(new Event('attentionchange'));
+  return changed !== undefined;
 }
 
 export function noteRuns(roadmap, runs, read) {
   const summaries = new Map(runs?.map((run) => [run.issue, run]));
+  const accepted = new Map();
   let changed = false;
   for (const issue of roadmap.issues) {
     const path = issue.path.toLowerCase();
     const run = summaries.get('https://github.com' + path);
-    if ((run || recentRuns.has(path)) && remember(path, run, read)) changed = true;
+    // Even an empty first read must supersede an older in-flight lookup.
+    const result = remember(path, run, read);
+    if (result === undefined) continue;
+    accepted.set(path, recentRuns.get(path).status ? run : null);
+    if (result) changed = true;
   }
   if (changed) window.dispatchEvent(new Event('attentionchange'));
+  window.dispatchEvent(new CustomEvent('runsnapshot', { detail: { accepted, authorized: Array.isArray(runs) } }));
 }
 
 export function reviewPull(issue) {

@@ -53,6 +53,7 @@ export function addCodexAction(details, element, issue, roadmap, reportRun, prev
   let poll;
   let revision = 0;
   let startedId;
+  let displayed;
 
   function show(text = '', run) {
     const chat = run?.chatTitle || run?.threadId;
@@ -61,9 +62,10 @@ export function addCodexAction(details, element, issue, roadmap, reportRun, prev
     status.hidden = !text;
   }
 
-  function presentRun(run, read) {
+  function presentRun(run) {
+    clearTimeout(poll);
     previousStatus = run?.status;
-    reportRun(run, read);
+    displayed = run;
     const active = activeStatuses.has(run?.status);
     start.disabled = confirm.disabled = active;
     inspectRun.hidden = !active;
@@ -110,25 +112,28 @@ export function addCodexAction(details, element, issue, roadmap, reportRun, prev
     const { status: code, data } = await requestRun(lookup, 'GET');
     if (!section.isConnected || attempt !== revision) return;
     if (code === 200) {
-      section.hidden = !data.available;
       const run = data.available ? data.run : null;
+      if (!reportRun(run, read)) return;
+      section.hidden = !data.available;
       const active = activeStatuses.has(run?.status);
       if (data.available && failure && !active && (!failure.id || failure.id !== run?.id)) {
         start.disabled = confirm.disabled = false;
-        reportRun(failure, read);
         show(failure.error || 'Could not start Codex.', failure);
       } else {
-        presentRun(run, read);
+        presentRun(run);
         if (requested && data.available && !run) show('No Codex run for this issue.');
       }
     } else if ((code >= 500 || code === 408 || code === 429) && activeStatuses.has(previousStatus)) {
       // An unavailable lookup cannot confirm a finish. Allow only a retry,
       // without reusing run identifiers or chat details from the last lookup.
+      const run = { status: 'unconfirmed' };
+      if (!reportRun(run, read)) return;
       section.hidden = false;
-      presentRun({ status: 'unconfirmed' }, read);
+      presentRun(run);
     } else {
+      if (!reportRun(null, read)) return;
       section.hidden = true;
-      presentRun(null, read);
+      presentRun(null);
     }
   }
 
@@ -157,15 +162,41 @@ export function addCodexAction(details, element, issue, roadmap, reportRun, prev
     pendingStarts.delete(issueKey);
     if (!section.isConnected || attempt !== revision) return;
     confirm.disabled = check.disabled = cancel.disabled = false;
+    if (data.id && !reportRun(data, read)) return inspect();
     if (code === 200 || code === 202) {
       if (code === 202) startedId = data.id;
-      presentRun(data, read);
+      presentRun(data);
       form.hidden = true;
       start.hidden = false;
     } else {
-      if (data.id) reportRun(data, read);
+      displayed = data;
       show(data.error || 'Could not start Codex.', data);
     }
   });
   inspect();
+
+  // A metadata-only snapshot can supersede even a terminal sheet lookup.
+  // Apply it locally without feeding it back into the attention store.
+  return (run, authorized) => {
+    if (!section.isConnected) return;
+    if (!authorized) {
+      revision++;
+      section.hidden = form.hidden = true;
+      start.hidden = check.disabled = cancel.disabled = false;
+      startedId = undefined;
+      presentRun(null);
+      return;
+    }
+    if (pendingStarts.has(issueKey)) return;
+    if (!run && section.hidden) {
+      // A board with no run cannot establish launch access for this issue.
+      inspect();
+      return;
+    }
+    revision++;
+    section.hidden = false;
+    if (run?.id && displayed?.id === run.id && displayed.status === run.status && !run.stale)
+      run = { ...displayed, ...run };
+    presentRun(run);
+  };
 }

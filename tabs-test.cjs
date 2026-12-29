@@ -267,3 +267,91 @@ test('one private summary read updates inactive tabs and rejects an older respon
   assert.deepEqual(reads, [1, 2, 3]);
   assert.doesNotMatch(await page.evaluate(() => JSON.stringify([localStorage, sessionStorage])), /private-fixture/);
 });
+
+test('a newer snapshot without access supersedes the first private lookup', async (t) => {
+  const { page, origin } = await fixture(t, 1);
+  const release = Promise.withResolvers();
+  t.after(() => release.resolve());
+  let pending = false;
+  await page.route('**/codex-runs?*', async (route) => {
+    pending = true;
+    await release.promise;
+    await route.fulfill({ json: { available: true, run: {
+      issue: board(20), status: 'failed', id: 'late-run', chatTitle: 'late-chat',
+    } } });
+  });
+  await page.goto(origin);
+  const card = page.locator('[data-issue="20"]');
+  await card.click();
+  await expect.poll(() => pending).toBe(true);
+  await page.route('**/snapshot?*', (route) => route.fulfill({ json: {
+    version: snapshot(1).version, at: new Date().toISOString(),
+  } }));
+  await page.locator('#refresh').click();
+  await expect(page.locator('#refresh')).toBeEnabled();
+  const settled = page.waitForEvent('requestfinished', (request) => request.url().includes('/codex-runs?'));
+  release.resolve();
+  await settled;
+  await expect(card).toContainText('Ready');
+  await expect(page.locator('#info')).not.toContainText(/late-run|late-chat/);
+  await expect(page.getByRole('button', { name: 'Start with Codex' })).toBeHidden();
+  await expect(page.locator('#filter-needs b')).toHaveText('0');
+});
+
+test('unchanged board revisions reconcile the open sheet, confirmation and access', async (t) => {
+  const { page, origin } = await fixture(t, 1);
+  await page.clock.install();
+  const failed = { id: 'run-A', issue: board(20), status: 'failed' };
+  const paused = { id: 'run-B', issue: board(20), status: 'awaiting-input' };
+  let runs = [failed];
+  const release = Promise.withResolvers();
+  t.after(() => release.resolve());
+  let reads = 0;
+  await page.route('**/snapshot?*', (route) => {
+    const data = snapshot(1);
+    if (new URL(route.request().url()).searchParams.has('version')) delete data.roadmap;
+    return route.fulfill({ json: { ...data, runs } });
+  });
+  await page.route('**/codex-runs?*', async (route) => {
+    if (++reads > 1) await release.promise;
+    await route.fulfill({ json: { available: true, run: { ...failed, chatTitle: 'chat-A', error: 'Error A' } } });
+  });
+  await page.goto(origin);
+  const card = page.locator('[data-issue="20"]');
+  await card.click();
+  const info = page.locator('#info');
+  const start = info.getByRole('button', { name: 'Start with Codex' });
+  const check = info.getByRole('button', { name: 'Check run' });
+  const confirm = info.getByRole('button', { name: 'Confirm start' });
+  const refresh = async () => {
+    await page.locator('#refresh').click();
+    await expect(page.locator('#refresh')).toBeEnabled();
+  };
+  await expect(info).toContainText('chat-A');
+  await start.click();
+  await refresh();
+  await expect(confirm).toBeEnabled();
+  await check.click();
+  await expect.poll(() => reads).toBe(2);
+  runs = [paused];
+  await refresh();
+  await expect(info).toContainText('Reply in Desktop');
+  await expect(info).toContainText('run-B');
+  await expect(info).not.toContainText(/run-A|chat-A|Error A/);
+  await expect(start).toBeDisabled();
+  await expect(confirm).toBeHidden();
+  await expect(check).toBeEnabled();
+  const settled = page.waitForEvent('requestfinished', (request) => request.url().includes('/codex-runs?'));
+  release.resolve();
+  await settled;
+  await expect(info).toContainText('run-B');
+  await expect(start).toBeDisabled();
+  runs = undefined;
+  await refresh();
+  await expect(start).toBeHidden();
+  await expect(check).toBeHidden();
+  await expect(info).not.toContainText(/run-A|chat-A|Error A|run-B|Reply in Desktop/);
+  await expect(card).toContainText('Ready');
+  await page.clock.fastForward(5000);
+  assert.equal(reads, 2);
+});
