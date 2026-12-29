@@ -376,7 +376,7 @@ created. Reconnecting checks an interrupted turn without resending it.
 The Codex launcher is disabled by default. To enable it on Linux, configure
 HTTPS [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve)
 with a private Unix socket and allowlist the exact Tailscale login names that
-may start Codex and read its run status. Board viewers without an allowlisted
+may start and stop Codex and read its run status. Board viewers without an allowlisted
 user identity, including tagged devices, can read the tracker without seeing
 its Codex controls. GitHub OAuth remains the authorization for GitHub merges.
 
@@ -408,7 +408,7 @@ retired `TRACKER_CODEX` executable setting and set the App Server socket before
 using **Start with Codex**. Board and merge access remain available if the App
 Server is missing.
 
-Confirming a launch requests full filesystem and network access under the
+Starting a run requests full filesystem and network access under the
 App Server's OS account with Codex command approval prompts disabled. The
 tracker checks the permissions the server grants before submitting the turn.
 
@@ -466,21 +466,28 @@ intact and reports a failed bind. Keep the runtime directory dedicated to
 this service so systemd can clean it up when the service stops or restarts.
 
 After setup, inspect the board from an allowlisted user device and confirm
-that the launch dialog requires only issue confirmation. From a
+that open issues show the orange **Full access** shield. From a
 non-allowlisted device, verify the board loads and the launch controls stay
 hidden. Check the usual localhost health URL and GitHub sign-in independently.
 If you need to restore board-only access, restore the previous localhost Serve
 target, remove both Tailscale launcher settings, and restart the tracker.
 
-### Launch Codex and check a run
+### Start and stop Codex
 
-On the board, open a visible, open issue from a configured repository, choose
-**Start with Codex**, and confirm the issue shown. Find the matching named chat
-in Desktop to review or continue its conversation. Use **Check run** to view the
-first turn's status without starting another run. A second start for an active
-issue returns its existing run. A finished turn indicates that App Server
-finished the conversation turn. Check the chat and any resulting PR for the
-outcome.
+Open a visible, open issue from a configured repository. The orange shield
+beside **Start with Codex** indicates **Full access**. Click the button or
+press Enter or Space on it to start immediately. A second start for an active
+issue returns its existing run. The panel automatically checks the first
+turn's status, including after a reload or a lost launch response. Find the
+named chat in Desktop to review the conversation and check any resulting PR.
+
+Choose **Stop** in the issue panel to interrupt the tracked turn. In the
+**Stop Codex?** dialog, choose **Cancel** or press Escape to keep it running.
+Confirm **Stop** to request an interruption. The tracker checks operator access,
+the issue, run and chat, and the latest turn before sending `turn/interrupt`.
+If the turn already finished, the panel refreshes without stopping a follow-up
+turn. Check the reported outcome before retrying a failed request. Stopping
+keeps the chat, worktree and changes so far.
 
 The tracker keeps a private bounded run history in its cache, including the
 worktree, thread, and first-turn identifiers. If the service cannot confirm
@@ -544,9 +551,8 @@ Each field shows its inherited value. Choose **Inherit** for one field and
 **Save overrides** to keep only the other, or use **Clear overrides** to
 reset both. These settings follow the GitHub issue across roadmaps.
 
-**Start with Codex** shows the effective model and reasoning effort before
-confirmation. Each issue override takes priority over its installation
-default. If neither is set, the confirmation shows **Codex configuration**.
+Review **Issue settings** before starting a run. Each issue override takes
+priority over its installation default.
 
 The tracker applies a configured model when creating the thread and starting
 its first turn. It applies a configured reasoning effort when starting that

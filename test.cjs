@@ -96,7 +96,15 @@ test('Codex starts require authorized issue identity and converge on one active 
   const host = 'tracker.example:9447';
   const login = 'operator@example.com';
   let threadAttempts = 0;
+  let rejectStop = true;
   const app = await appServerFixture(t, dir, {
+    turnInterrupted({ reject }) {
+      if (rejectStop) {
+        rejectStop = false;
+        reject();
+        return false;
+      }
+    },
     threadStarted(_result, _params, reject) {
       if (++threadAttempts === 2) {
         reject();
@@ -205,7 +213,7 @@ test('Codex starts require authorized issue identity and converge on one active 
   assert.equal(first.status, 202);
   const running = await first.json();
   assert.equal(running.id, starting.id);
-  assert.deepEqual(Object.keys(running), ['id', 'issue', 'status', 'threadId', 'chatTitle']);
+  assert.deepEqual(Object.keys(running), ['id', 'issue', 'status', 'threadId', 'chatTitle', 'turnId']);
   assert.equal(running.threadId, 'thread-1');
   assert.match(running.chatTitle, /^Roadmap Tracker · example\/demo#11 · [a-f0-9]{8}$/);
   assert.equal(running.status, 'running');
@@ -232,7 +240,21 @@ test('Codex starts require authorized issue identity and converge on one active 
   assert.match(turnParams.input[0].text, /Use \$orchestrate to deliver the operator-approved GitHub issue https:\/\/github\.com\/example\/demo\/issues\/11\./);
   assert.match(turnParams.input[0].text, /targeting main\./);
   assert.equal(app.turns[0].thread.name, running.chatTitle);
-  app.finish(0);
+  const stop = (changes = {}, auth = headers) => codexRequest('/codex-runs/stop' + query(285), {
+    method: 'POST', via: { socketPath }, headers: auth,
+    body: JSON.stringify({ issue, id: running.id, threadId: running.threadId, turnId: running.turnId, ...changes }),
+  });
+  for (const auth of [anonymous, { ...headers, Origin: 'https://other.example' },
+    { ...headers, 'Sec-Fetch-Site': 'same-site' }])
+    assert.equal((await stop({}, auth)).status, 403);
+  assert.equal((await stop({ turnId: undefined })).status, 400);
+  assert.equal((await stop({ issue: roadmapUrl(99) })).status, 404);
+  for (const changes of [{ issue: roadmapUrl(12) }, { id: 'old' }, { threadId: 'other' }, { turnId: 'later' }])
+    assert.equal((await stop(changes)).status, 409);
+  // Desktop has moved on without sending a completion notification.
+  app.turns[0].turn.status = 'completed';
+  app.turns[0].thread.turns.push({ id: 'later', status: 'inProgress' });
+  assert.equal((await stop()).status, 409);
   await waitForRun(async () => (await status(running.id)).json(), 'completed');
   assert.partialDeepStrictEqual(await (await boardStatus(issue)).json(),
     { available: true, authMode: 'tailscale', run: { ...running, status: 'completed' } });
@@ -272,8 +294,16 @@ test('Codex starts require authorized issue identity and converge on one active 
     [restarted.id]);
   assert.equal((await (await submit(issue)).json()).id, restarted.id);
   assert.equal(app.turns.length, 2);
-  app.finish(1, 'failed');
-  await waitForRun(async () => (await status(restarted.id)).json(), 'failed');
+  assert.equal((await stop()).status, 409);
+  assert.equal(app.requests.some(({ method }) => method === 'turn/interrupt'), false);
+  const { id, threadId, turnId } = restarted;
+  assert.equal((await stop({ id, threadId, turnId })).status, 503);
+  assert.equal((await (await status(id)).json()).status, 'running');
+  assert.equal((await stop({ id, threadId, turnId })).status, 202);
+  await waitForRun(async () => (await status(id)).json(), 'interrupted');
+  assert.deepEqual(app.requests.filter(({ method }) => method === 'turn/interrupt').map((r) => r.params),
+    [{ threadId, turnId }, { threadId, turnId }]);
+  assert.equal(app.turns[0].thread.turns.at(-1).status, 'inProgress');
 });
 
 test('Codex Tailscale authorization requires the private Serve socket, exact login and origin', async (t) => {

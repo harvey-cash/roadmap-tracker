@@ -3,7 +3,7 @@ const { chmod } = require('node:fs/promises');
 const { join } = require('node:path');
 const { WebSocketServer } = require('ws');
 
-async function appServerFixture(t, dir, { threadStarted, turnStarted, listModels } = {}) {
+async function appServerFixture(t, dir, { threadStarted, turnStarted, turnInterrupted, listModels } = {}) {
   const socketPath = join(dir, 'app-server.sock');
   const server = http.createServer();
   const web = new WebSocketServer({ server });
@@ -59,6 +59,13 @@ async function appServerFixture(t, dir, { threadStarted, turnStarted, listModels
           accept();
           return reply({ turn });
         }
+        case 'turn/interrupt': {
+          const turn = threads.get(params.threadId)?.turns.at(-1);
+          if (!turn || turn.id !== params.turnId || turn.status !== 'inProgress') return reject();
+          if (turnInterrupted?.({ turn, reply, reject }) === false) return;
+          turn.status = 'interrupted';
+          return reply({});
+        }
         case 'thread/read': {
           const thread = threads.get(params.threadId);
           if (!thread?.status) return reject(-32601);
@@ -67,7 +74,8 @@ async function appServerFixture(t, dir, { threadStarted, turnStarted, listModels
         case 'thread/turns/list': {
           const thread = threads.get(params.threadId);
           if (!thread) return reject();
-          return reply({ data: thread.turns.slice(0, params.limit).map((turn) => ({
+          const ordered = params.sortDirection === 'desc' ? thread.turns.toReversed() : thread.turns;
+          return reply({ data: ordered.slice(0, params.limit).map((turn) => ({
             ...turn, items: params.itemsView === 'notLoaded' ? [] : turn.items,
           })) });
         }
