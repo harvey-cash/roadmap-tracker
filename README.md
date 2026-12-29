@@ -238,7 +238,7 @@ corepack pnpm test
 The tests use fixtures for GitHub and Codex App Server responses and Chromium
 for the interactive board.
 
-## Use the issue-to-PR skills
+## Use the Roadmap Tracker skills
 
 Install the [Roadmap Tracker skills plugin](.agents/plugin.json) with the
 Codex CLI, using the path to your Roadmap Tracker checkout:
@@ -248,15 +248,35 @@ codex plugin marketplace add /path/to/roadmap-tracker
 codex plugin add roadmap-tracker-skills@roadmap-tracker
 ```
 
-Start a new Codex session in the target checkout or task worktree and invoke
-the installed skill with an approved issue URL:
+### Manage a roadmap
+
+Start a new Codex session in the target project. To help agents discover
+[manage-roadmap](.agents/skills/manage-roadmap/SKILL.md), copy this example
+into the project's `AGENTS.md` and replace the parent URL and conventions
+with the project's own.
+
+```md
+This project uses Roadmap Tracker. Use $roadmap-tracker-skills:manage-roadmap
+for roadmap work under https://github.com/OWNER/REPO/issues/123.
+Plan one PR per native sub-issue with testable acceptance criteria.
+Use native Blocked by links for prerequisites. Get user authorization
+before changing GitHub issues. Leave merge and release to the user.
+```
+
+For a standalone manual install, copy the `manage-roadmap` directory into
+the project's `.agents/skills/` and use `$manage-roadmap` in the example.
+
+### Deliver an approved issue
+
+In the target checkout or task worktree, invoke the installed skill with
+an approved issue URL:
 
 ```text
 $roadmap-tracker-skills:orchestrate Deliver the approved issue https://github.com/OWNER/REPO/issues/123 through a verified PR for human merge.
 ```
 
 The same skill files live in [`.agents/skills/`](.agents/skills) for direct
-checkout discovery. To install the skills manually for another compatible
+checkout discovery. To install the delivery skills manually for another compatible
 client, copy the four directories `orchestrate`, `implement-autonomously`,
 `create-pr`, and `review` together into the client's skill directory, including
 their reference files. In a Codex checkout with those directories under
