@@ -53,6 +53,8 @@ tab means the count is unavailable and a question mark marks saved data.
 
 Authorized Codex operators also see requests for input, failed runs,
 completed runs without a linked PR and failing checks on a completed run's PR.
+A spinner beside a tab title means Codex is starting or running on at least
+one issue, even if a filter hides it. The indicator stays still with reduced motion.
 Open the issue sheet for the next action. Pending checks stay active. A draft
 or unknown checks alone do not request review. A newer launch replaces the
 previous run for that issue, and closing the issue clears its alerts.

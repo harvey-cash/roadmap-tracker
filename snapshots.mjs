@@ -1,4 +1,4 @@
-import { beginRunRead, counts, noteRuns } from './attention.mjs';
+import { beginRunRead, codexWorking, counts, noteRuns } from './attention.mjs';
 import { maxIssuesPerWave } from './settings.mjs';
 
 const minute = 60000;
@@ -9,7 +9,7 @@ export function stale(entry) {
 }
 
 // One foreground request and one rotating background request. Keep the large
-// payloads bounded like the server cache, retaining just counts for older tabs.
+// payloads bounded like the server cache, retaining only counts and open issue paths for older tabs.
 export function snapshots(show, badge) {
   const cache = new Map();
   const pending = new Map();
@@ -20,9 +20,15 @@ export function snapshots(show, badge) {
   let activeLimit;
   let followUp;
 
-  function publish(url, entry) {
+  function updateBadge(url, entry) {
     if (entry.roadmap) entry.needs = counts(entry.roadmap, entry.waveLimit).needs;
-    badge(url, entry.needs, stale(entry));
+    const issues = entry.roadmap?.issues ?? entry.openIssues ?? [];
+    entry.codexWorking = issues.some(codexWorking);
+    badge(url, entry.needs, stale(entry), entry.codexWorking);
+  }
+
+  function publish(url, entry) {
+    updateBadge(url, entry);
     if (url === active) show(entry);
   }
 
@@ -32,6 +38,9 @@ export function snapshots(show, badge) {
     const payloads = [...cache].filter(([key, value]) => key !== active && value.roadmap);
     if (payloads.length >= 12) {
       const [, oldest] = payloads[0];
+      // Keep expiry and sheet updates working after the full board is evicted.
+      oldest.openIssues = oldest.roadmap.issues
+        .filter((issue) => !issue.closed && !issue.cancelled).map(({ path }) => ({ path }));
       delete oldest.roadmap;
       delete oldest.version;
     }
@@ -49,15 +58,20 @@ export function snapshots(show, badge) {
     if (previous?.version) query.set('version', previous.version);
     if (background) query.set('background', '1');
     let data;
+    let accessLost = false;
     try {
       const response = await fetch('/snapshot?' + query, {
         headers: { 'X-Tracker-Runs': '1', ...(force ? { 'X-Tracker-Refresh': '1' } : {}) },
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(background ? 10000 : 45000)]),
       });
-      if ([401, 403].includes(response.status)) data = { warning: 'Access denied · Check permissions in Settings' };
-      else {
+      if ([401, 403].includes(response.status)) {
+        accessLost = true;
+        data = { warning: 'Access denied · Check permissions in Settings' };
+      } else {
         data = await response.json();
         if (data.roadmap && data.roadmap.path !== new URL(url).pathname) throw Error('Unexpected board');
+        // A pending or failed read without a snapshot cannot establish revocation.
+        accessLost = response.ok && Boolean(data.roadmap || data.version) && !Array.isArray(data.runs);
       }
     } catch {
       data = { warning: 'Tracker unavailable · retrying' };
@@ -67,6 +81,7 @@ export function snapshots(show, badge) {
     const { runs, ...board } = data;
     const entry = {
       ...previous,
+      openIssues: board.roadmap ? undefined : previous?.openIssues,
       warning: '',
       refreshing: false,
       waveLimit: previous?.waveLimit ?? maxIssuesPerWave.initial,
@@ -77,7 +92,9 @@ export function snapshots(show, badge) {
     if (!background && revision !== settingsRevision) entry.waveLimit = activeLimit;
     // Give an in-progress read one quick follow-up, then rejoin the queue.
     if (background && entry.refreshing && !previous?.refreshing) followUp = url;
-    if (entry.roadmap) noteRuns(entry.roadmap, runs, runRead);
+    const pendingSnapshot = board.refreshing && !board.roadmap && !board.version && !runs;
+    if (accessLost || (entry.roadmap && !pendingSnapshot))
+      noteRuns(entry.roadmap?.issues ?? [], runs, runRead, accessLost);
     store(url, entry);
     if (!background) timer = setTimeout(refresh, data.refreshing ? 2000 : minute);
   }
@@ -114,7 +131,7 @@ export function snapshots(show, badge) {
   setInterval(() => {
     if (!active || document.hidden) return;
     for (const [url, entry] of cache)
-      if (open.includes(url) && stale(entry)) badge(url, entry.needs, true);
+      if (open.includes(url) && stale(entry)) badge(url, entry.needs, true, entry.codexWorking);
     if (pending.size) return;
     const due = open.filter((url) => url !== active && (cache.get(url)?.next ?? 0) <= Date.now());
     const target = due.includes(followUp) ? followUp :
@@ -124,11 +141,7 @@ export function snapshots(show, badge) {
   }, 5000);
 
   window.addEventListener('attentionchange', () => {
-    for (const [url, entry] of cache)
-      if (entry.roadmap) {
-        entry.needs = counts(entry.roadmap, entry.waveLimit).needs;
-        badge(url, entry.needs, stale(entry));
-      }
+    for (const [url, entry] of cache) updateBadge(url, entry);
   });
 
   return {
