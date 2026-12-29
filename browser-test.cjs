@@ -1785,6 +1785,16 @@ test('issue descriptions preview, expand, scroll and refresh on desktop and mobi
     await expect(description.locator('a:not([href^="https://example.org/"])')).toHaveCount(0);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
     assert.equal(await sheet.evaluate((node) => node.scrollWidth - node.clientWidth), 0);
+    const refreshDescription = async (index, body) => {
+      issues[index].body = body;
+      await page.locator('#refresh').evaluate((button) => button.click());
+      await expect(page.locator('#refresh')).toBeEnabled();
+    };
+    await guide.focus();
+    await expect(guide).toBeFocused();
+    await refreshDescription(0, long + '\nRevision ' + width);
+    await expect(description).toContainText('Revision ' + width);
+    await expect(guide).toBeFocused();
     await sheet.evaluate((node) => { node.onscrollend = () => { node.dataset.scrolled = 'yes'; }; });
     await page.keyboard.press('PageDown');
     await expect(sheet).toHaveAttribute('data-scrolled', 'yes');
@@ -1807,6 +1817,20 @@ test('issue descriptions preview, expand, scroll and refresh on desktop and mobi
     issues[1].body = 'A *short* update for ' + width;
     await page.locator('#refresh').click();
     await expect(description).toHaveText('A short update for ' + width);
+    const note = 'A *short* [guide](https://example.org/guide).';
+    await refreshDescription(1, note);
+    await guide.focus();
+    await expect(guide).toBeFocused();
+    await refreshDescription(1, 'Extra lines\n'.repeat(6) + note);
+    await expect(description.locator('a')).toHaveAttribute('inert', '');
+    await expect(sheet).toBeFocused();
+    await activate(toggle);
+    await expect(description.locator('a')).not.toHaveAttribute('inert', '');
+    await guide.focus();
+    await expect(guide).toBeFocused();
+    await refreshDescription(1, 'A *short* note.');
+    await expect(description.locator('a')).toHaveCount(0);
+    await expect(sheet).toBeFocused();
     await card(3).press('Enter');
     await expect(description).toHaveText('No description provided');
     await card(4).press('Enter');

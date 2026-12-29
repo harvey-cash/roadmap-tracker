@@ -207,6 +207,7 @@ function render(snapshot, waveLimit) {
   const beforeFocus = document.activeElement;
   const focusedIssue = beforeFocus?.dataset.issue;
   const focusedRelease = beforeFocus?.dataset.releaseFocus;
+  const focusedDescription = beforeFocus?.matches('#info .description a') && beforeFocus.href;
   const focusedControl = content.contains(beforeFocus) && beforeFocus.id;
   const detailScroll = content.querySelector('#info')?.scrollTop ?? 0;
   const top = content.querySelector('#plot') ? scrollY : scrollPosition;
@@ -615,8 +616,11 @@ function render(snapshot, waveLimit) {
     const clipped = !expanded && description.scrollHeight > description.clientHeight;
     info.querySelector('.more-description').hidden = !clipped;
     const bottom = description.getBoundingClientRect().bottom;
-    for (const link of description.querySelectorAll('a'))
-      link.inert = clipped && link.getBoundingClientRect().bottom > bottom;
+    for (const link of description.querySelectorAll('a')) {
+      const hidden = clipped && link.getBoundingClientRect().bottom > bottom;
+      if (hidden && link === document.activeElement) info.focus({ preventScroll: true });
+      link.inert = hidden;
+    }
   });
   signal.addEventListener('abort', () => preview.disconnect());
 
@@ -735,10 +739,13 @@ function render(snapshot, waveLimit) {
   observer = new ResizeObserver(layout);
   observer.observe(rows);
   info.scrollTop = detailScroll;
-  const restoreFocus = focusedControl ? document.getElementById(focusedControl)
-    : focusedRelease
-      ? [...content.querySelectorAll('[data-release-focus]')].find((link) => link.dataset.releaseFocus === focusedRelease)
-      : byId.get(focusedIssue)?.btn;
+  let restoreFocus = byId.get(focusedIssue)?.btn;
+  if (focusedControl) restoreFocus = document.getElementById(focusedControl);
+  else if (focusedRelease)
+    restoreFocus = [...content.querySelectorAll('[data-release-focus]')]
+      .find((link) => link.dataset.releaseFocus === focusedRelease);
+  else if (focusedDescription && selected)
+    restoreFocus = [...info.querySelectorAll('.description a')].find((link) => link.href === focusedDescription) ?? info;
   restoreFocus?.focus({ preventScroll: true });
   if (Number.isFinite(top)) scrollTo(0, top);
   else {
