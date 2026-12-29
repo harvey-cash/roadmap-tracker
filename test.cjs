@@ -1861,7 +1861,7 @@ test('GitHub App user OAuth binds merge authorization to the browser, approved a
   const session = await login();
   assert.ok(session);
   assert.deepEqual(await (await getStatus(session)).json(), {
-    available: true, login: 'approved-user', authorized: true, unavailable: false,
+    available: true, login: 'approved-user', authorized: true, unavailable: false, expiresIn: 120,
   });
   assert.equal((await (await getStatus(session, 282)).json()).authorized, false);
   const mergeRequest = { method: 'POST', headers: {

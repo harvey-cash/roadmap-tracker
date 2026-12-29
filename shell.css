@@ -34,6 +34,29 @@
   fill: none;
 }
 
+#toolbar-sign-in {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin: 0 4px 4px 6px;
+  padding-inline: 12px;
+  background: var(--accent);
+  color: var(--bg);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+#toolbar-sign-in svg { margin: 0; }
+#toolbar-sign-in:hover:enabled { background: var(--text); }
+#toolbar-sign-in:disabled { opacity: .7; }
+
+@media (max-width: 560px) {
+  .roadmap-bar { flex-wrap: wrap; }
+  #toolbar-sign-in { flex-basis: 100%; margin: 4px; }
+  :root:has(#toolbar-sign-in:not([hidden])) { scroll-padding-block-start: 114px; }
+}
+
 #roadmaps {
   display: flex;
   flex: 1;

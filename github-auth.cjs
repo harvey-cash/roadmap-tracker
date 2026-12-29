@@ -255,7 +255,8 @@ function createGitHubAuth(config, { fetch: request = fetch, now = Date.now, sess
       const available = operators.has(roadmap?.repository);
       const { session, allowed, unavailable } = await permission(req, roadmap?.repository);
       if (!session && cookieValue(req, sessionCookie)) res.setHeader('Set-Cookie', cookie(sessionCookie, '', 0));
-      json(res, 200, { available, login: session?.login ?? null, authorized: allowed, unavailable });
+      const expiresIn = session ? Math.ceil((session.expiresAt - now()) / 1000) : undefined;
+      json(res, 200, { available, login: session?.login ?? null, authorized: allowed, unavailable, expiresIn });
     } else if (!operators.has(roadmap?.repository)) {
       json(res, 403, {});
     } else {

@@ -851,6 +851,7 @@ refreshButton.onclick = () => {
   feed.refresh(true);
 };
 
+const toolbarSignIn = document.getElementById('toolbar-sign-in');
 const githubSignIn = document.getElementById('github-sign-in');
 const githubSignOut = document.getElementById('github-sign-out');
 const githubAuthStatus = document.getElementById('github-auth-status');
@@ -865,9 +866,11 @@ async function githubAuthRequest(path, method = 'GET') {
 }
 
 let authRevision = 0;
+let authExpiry;
 async function showGitHubAuth() {
   const revision = ++authRevision;
-  githubSignIn.hidden = githubSignOut.hidden = true;
+  clearTimeout(authExpiry);
+  toolbarSignIn.hidden = githubSignIn.hidden = githubSignOut.hidden = true;
   githubAuthStatus.textContent = 'Checking GitHub access…';
   const page = new URL(location.href);
   const failed = page.searchParams.has('github-auth');
@@ -878,14 +881,18 @@ async function showGitHubAuth() {
   try {
     const state = await githubAuthRequest('status');
     if (revision !== authRevision) return;
-    githubSignIn.hidden = !state.available || Boolean(state.login);
+    githubSignIn.hidden = !state.available || Boolean(state.login) || state.unavailable;
+    toolbarSignIn.hidden = !roadmap || githubSignIn.hidden;
+    // Recheck at the server's session deadline without polling GitHub on every board refresh.
+    if (state.expiresIn) authExpiry = setTimeout(showGitHubAuth, state.expiresIn * 1000);
     githubSignOut.hidden = !state.login;
     if (failed) githubAuthStatus.textContent = 'GitHub sign-in was unsuccessful.';
     else if (state.login) {
       const status = state.authorized ? 'authorized for this repository' :
         state.unavailable ? 'authorization unavailable' : 'read-only on this repository';
       githubAuthStatus.textContent = 'GitHub · ' + state.login + ' · ' + status;
-    } else githubAuthStatus.textContent = state.available ? 'GitHub · Signed out' : 'GitHub · Read-only';
+    } else if (state.unavailable) githubAuthStatus.textContent = 'GitHub permissions unavailable.';
+    else githubAuthStatus.textContent = state.available ? 'GitHub · Signed out' : 'GitHub · Read-only';
     if (!failed) return state;
   } catch {
     if (revision !== authRevision) return;
@@ -894,16 +901,24 @@ async function showGitHubAuth() {
   if (failed && !settingsDialog.open) openSettings(false);
 }
 
-githubSignIn.addEventListener('click', async () => {
-  githubSignIn.disabled = true;
+async function startGitHubSignIn() {
+  const target = roadmap;
+  toolbarSignIn.disabled = githubSignIn.disabled = true;
+  save();
   try {
     const { authorize } = await githubAuthRequest('start', 'POST');
-    location.assign(authorize);
+    if (roadmap === target) location.assign(authorize);
   } catch {
+    if (roadmap !== target) return;
     githubAuthStatus.textContent = 'Could not start GitHub sign-in. Try again.';
-    githubSignIn.disabled = false;
+    if (!settingsDialog.open) openSettings(false);
+  } finally {
+    toolbarSignIn.disabled = githubSignIn.disabled = false;
   }
-});
+}
+
+toolbarSignIn.addEventListener('click', startGitHubSignIn);
+githubSignIn.addEventListener('click', startGitHubSignIn);
 
 githubSignOut.addEventListener('click', async () => {
   githubSignOut.disabled = true;

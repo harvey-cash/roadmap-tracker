@@ -179,6 +179,60 @@ test('foreground switches cancel slow work, rotate background reads and preserve
   await expect(page.locator('#sync')).toContainText('Last sync');
 });
 
+test('toolbar GitHub sign-in restores issue focus and follows session expiry on narrow and wide boards', async (t) => {
+  const { page, origin } = await fixture(t);
+  await page.clock.install();
+  let login = null;
+  let failed = true;
+  const starts = [];
+  await page.route('**/github-auth/**', (route) => {
+    const request = route.request();
+    const { pathname, searchParams } = new URL(request.url());
+    const target = searchParams.get('roadmap');
+    if (pathname.endsWith('/start')) {
+      starts.push([request.method(), target]);
+      if (!failed) login = 'fixture';
+      const authorize = origin + direct(2) + (failed ? '&github-auth=failed' : '');
+      return route.fulfill({ json: { authorize } });
+    }
+    if (pathname.endsWith('/sign-out')) login = null;
+    return route.fulfill({ json: {
+      available: target === board(2), login, authorized: Boolean(login), expiresIn: login ? 60 : undefined,
+    } });
+  });
+  const action = page.locator('.roadmap-bar').getByRole('button', { name: 'Sign in with GitHub' });
+  const info = page.locator('#info');
+  const settings = page.locator('#settings-dialog');
+  await page.goto(origin + direct(2));
+  await page.locator('[data-issue="20"]').click();
+  await page.locator('#manage-tabs').focus();
+  await page.keyboard.press('Tab');
+  await expect(action).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(settings).toBeVisible();
+  await expect(settings).toContainText('GitHub sign-in was unsuccessful');
+  await page.locator('#close-settings').click();
+  failed = false;
+  for (const width of [320, 1280]) {
+    await page.setViewportSize({ width, height: 720 });
+    await expect(action).toBeInViewport({ ratio: 1 });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+    await action.click();
+    await expect(page.locator('#github-auth-status')).toContainText('authorized for this repository');
+    await expect(action).toBeHidden();
+    await expect(page.locator('h1:visible')).toHaveText('Board 2');
+    await expect(info).toBeVisible();
+    await expect(info).toContainText('First task');
+    login = null;
+    await page.clock.fastForward(61000);
+    await expect(action).toBeVisible();
+  }
+  assert.deepEqual(starts, Array(3).fill(['POST', board(2)]));
+  await page.locator('#roadmaps a').first().click();
+  await expect(page.locator('#github-auth-status')).toContainText('Read-only');
+  await expect(action).toBeHidden();
+});
+
 test('settings show permissions for the active board and recover from rejected GitHub sign-in', async (t) => {
   const { page, origin } = await fixture(t);
   let login = 'fixture';
@@ -196,11 +250,27 @@ test('settings show permissions for the active board and recover from rejected G
   await page.locator('#roadmaps a').nth(1).click();
   await page.locator('#open-settings').click();
   await expect(status).toContainText('read-only on this repository');
+  await expect(page.locator('#toolbar-sign-in')).toBeHidden();
   await page.locator('#github-sign-out').click();
   await expect(status).toContainText('Signed out');
+  await expect(page.locator('#toolbar-sign-in')).toBeVisible();
   await page.locator('#github-sign-in').click();
   await expect(status).toContainText('Could not start');
   await expect(page.locator('#github-sign-in')).toBeEnabled();
+  await page.locator('#close-settings').click();
+
+  const release = Promise.withResolvers();
+  t.after(release.resolve);
+  await page.route('**/github-auth/status?*', async (route) => {
+    await release.promise;
+    await route.fulfill({ status: 503 });
+  });
+  await page.locator('#open-settings').click();
+  await expect(status).toContainText('Checking GitHub access');
+  await expect(page.locator('#toolbar-sign-in')).toBeHidden();
+  release.resolve();
+  await expect(status).toContainText('GitHub permissions unavailable');
+  await expect(page.locator('#toolbar-sign-in')).toBeHidden();
 });
 
 test('selecting a board with a pending inactive read supersedes its delayed response', async (t) => {
