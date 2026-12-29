@@ -35,14 +35,16 @@ or Space to switch. Shift+Left and Shift+Right move a tab. F2 renames it and
 Delete closes it. If storage is unavailable, keep the window open to retain
 your changes.
 
-Completed waves start collapsed. Open a wave to inspect its history or
-follow a dependency from a card to reveal its issue. Select a card with a
-click, Enter or Space. The sheet leaves the board scrollable. Expand it to
-inspect releases, checks and linked PRs. Press Escape to return to the card.
+Completed waves start collapsed. Expand the completed history to browse past
+waves. Hover, focus or select a card to trace connections across rows.
+Select a card with a click, Enter or Space. The sheet leaves the board
+scrollable. Expand it to inspect releases, checks and linked PRs. Press
+Escape to return to the card.
 
-Select **Needs you**, **Ready** or **Active** to dim unrelated work. Select
-the same count again to clear the filter. Each issue counts once. Approval
-requests become actionable when their prerequisites clear. A non-draft PR
+Select **Needs you**, **Ready** or **Active** to show only matching issues.
+Select the same count again to clear the filter. Following a dependency to
+a hidden card clears the filter and reveals the card. Each issue counts once.
+Approval requests become actionable when their prerequisites clear. A non-draft PR
 with passing checks needs review even if another linked PR is pending.
 Merge permission and eligibility are checked separately. An ellipsis on a
 tab means the count is unavailable and a question mark marks saved data.

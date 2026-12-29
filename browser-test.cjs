@@ -166,6 +166,9 @@ test('wave dividers follow the first incomplete wave and preserve card and conne
   await expect(page.getByRole('heading', { name: 'Held', exact: true })).toBeVisible();
   assert.deepEqual(await page.locator('#plot .node').evaluateAll((nodes) => nodes.map((node) => node.dataset.issue)),
     ['1', '2', '3', '4', '5', '6']);
+  await expect(connectors).toHaveCount(0);
+  await page.locator('#wave-1').click();
+  await page.locator('#wave-3').click();
   assert.deepEqual(await connectors.evaluateAll((nodes) => nodes.map((node) => [node.dataset.from, node.dataset.to])),
     [['1', '2'], ['2', '3'], ['3', '4']]);
 
@@ -174,6 +177,7 @@ test('wave dividers follow the first incomplete wave and preserve card and conne
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
 
   await refresh([1, 2, 3]);
+  await page.locator('#history-toggle').click();
   await expect(dividers).toHaveText(['Past waves', 'Current wave']);
   assert.deepEqual(await starts(), ['1', '4']);
 
@@ -335,6 +339,14 @@ test('ready and in-progress cards reflect status changes after refresh', async (
   assert.equal(await animation(1), 'none');
   assert.equal(await animation(5), 'none');
   const prGlyph = await statusIcon(5).locator('path').getAttribute('d');
+  const fills = await Promise.all([1, 2, 3, 4, 6].map((id) =>
+    card(id).evaluate((button) => getComputedStyle(button).backgroundColor)));
+  assert.equal(new Set(fills).size, fills.length);
+  await page.locator('#filter-active').click();
+  await expect(card(3)).toBeVisible();
+  await expect(card(1)).toBeHidden();
+  await expect(page.locator('[data-wave="unscheduled"]')).toBeHidden();
+  await page.locator('#filter-active').click();
 
   await page.emulateMedia({ reducedMotion: 'reduce' });
   assert.equal(await animation(3), 'none');
@@ -1556,8 +1568,14 @@ test('authorized run evidence updates the card, filter and tab together and expi
   await expect(needs).toHaveText('1');
   await expect(badge).toHaveText('1');
   await page.keyboard.press('Escape');
+  await page.locator('#filter-needs').click();
+  await expect(card).toBeVisible();
+  await expect(page.locator('[data-issue="2"]')).toBeHidden();
   await page.clock.fastForward(121000);
   await expect(needs).toHaveText('0');
+  await expect(card).toBeHidden();
+  await expect(page.getByText('No matching issues.')).toBeVisible();
+  await page.locator('#filter-needs').click();
   await expect(card).toContainText('Ready');
   status = 'running';
   await card.click();
@@ -1625,17 +1643,30 @@ test('dense boards wrap, preserve paths and navigate history behind the issue sh
   const sheet = page.locator('#info');
   await expect(card(13)).toBeInViewport();
   await expect(card(12)).toBeHidden();
+  const toggle = page.locator('#history-toggle');
+  await expect(toggle).toHaveText('12 completed waves');
+  await expect(history).toBeHidden();
+  await expect(page.locator('.links [data-from="12"]')).toHaveCount(0);
+  await toggle.click();
   await expect(history).toHaveAttribute('aria-expanded', 'false');
   await history.click();
   await expect(card(12)).toBeVisible();
   await history.click();
   await expect(card(12)).toBeHidden();
+  await toggle.click();
   for (const [width, columns] of [[320, 1], [390, 1], [480, 2], [560, 2], [768, 3], [1280, 5]]) {
     await page.setViewportSize({ width, height: 750 });
     await expect.poll(() => page.locator('[data-wave="13"] .node').evaluateAll((cards) =>
-      new Set(cards.map((card) => card.getBoundingClientRect().left)).size)).toBe(columns);
+      cards.filter((card) => card.getBoundingClientRect().top === cards[0].getBoundingClientRect().top).length,
+    )).toBe(columns);
+    const last = await card(17).boundingBox();
+    const first = await card(17 - (4 % columns)).boundingBox();
+    assert.ok(Math.abs(width - first.x - last.x - last.width) < 1);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
-    await expect(page.locator('.links [data-from="13"][data-to="18"]')).toBeVisible();
+    const edge = page.locator('.links [data-from="13"][data-to="18"]');
+    if (columns === 1) await expect(edge).toBeHidden();
+    await card(13).focus();
+    await expect(edge).toBeVisible();
     await expect.poll(() => page.locator('.links [data-from="13"][data-to="18"] path').first()
       .evaluate((edge) => {
         const point = edge.getPointAtLength(edge.getTotalLength());
@@ -1643,16 +1674,25 @@ test('dense boards wrap, preserve paths and navigate history behind the issue sh
         const target = document.querySelector('[data-issue="18"]').getBoundingClientRect();
         return Math.min(Math.abs(tip.x - target.left), Math.abs(tip.y - target.top));
       })).toBeLessThan(6);
+    await card(13).blur();
   }
   await page.setViewportSize({ width: 390, height: 750 });
   await page.locator('#filter-ready').click();
-  await expect(page.locator('.dim [data-issue="18"]')).toHaveCount(1);
+  await expect(page.locator('.node:visible')).toHaveCount(5);
+  await expect(page.locator('.r:visible')).toHaveCount(1);
+  await expect(page.locator('.links g')).toHaveCount(0);
+  await expect(card(18)).toBeHidden();
   await page.locator('#filter-ready').click();
-  await expect(page.locator('.dim')).toHaveCount(0);
+  await expect(card(18)).toBeVisible();
+  await page.locator('#filter-active').click();
+  await expect(page.locator('.node:visible')).toHaveCount(0);
+  await page.locator('#filter-ready').click();
   await card(13).press('Space');
   await expect(sheet).toBeVisible();
   await expect(page.locator('#detail-link')).toBeFocused();
   await sheet.getByRole('button', { name: 'Show #12 on board' }).tap();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(page.locator('#filter-ready')).toHaveAttribute('aria-pressed', 'false');
   await expect(history).toHaveAttribute('aria-expanded', 'true');
   await expect(card(12)).toHaveAttribute('aria-expanded', 'true');
   await expect(card(12)).toBeInViewport();
