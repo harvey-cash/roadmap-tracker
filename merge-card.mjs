@@ -1,4 +1,4 @@
-import { action } from './actions.mjs';
+import { action, addIcon, svg } from './actions.mjs';
 
 const mergePath = '/pull-request-merges';
 const changed = new Set([
@@ -21,6 +21,91 @@ async function requestMerge(path, target) {
   }
 }
 
+function createMergeResults() {
+  const status = document.getElementById('merge-status');
+  const open = document.getElementById('open-merges');
+  const dialog = document.getElementById('merge-results');
+  const history = document.getElementById('merge-history');
+  const queue = [];
+  const completed = new Set(['Deleted.', 'Already deleted.', 'Removed.', 'Already absent.', 'Archived.', 'Already archived.']);
+  open.addEventListener('click', () => dialog.showModal());
+  document.getElementById('close-merges').addEventListener('click', () => dialog.close());
+
+  return function showResult(label, data) {
+    const result = document.createElement('section');
+    const message = document.createElement('p');
+    const outcome = data.status === 'already_merged' ? ' was already merged.' : ' merged.';
+    message.textContent = label + outcome;
+    const details = document.createElement('div');
+    details.setAttribute('aria-live', 'polite');
+    result.append(message, details);
+    history.prepend(result);
+    open.hidden = false;
+
+    const toast = document.createElement('button');
+    toast.type = 'button';
+    toast.setAttribute('aria-haspopup', 'dialog');
+    toast.title = 'View merge results and cleanup';
+    addIcon(toast, 'done');
+    const summary = document.createElement('span');
+    summary.textContent = label.slice(label.lastIndexOf('PR #')) + outcome;
+    const note = document.createElement('small');
+    summary.append(note);
+    toast.append(summary);
+    const ring = svg('svg', toast, { width: 20, height: 20, viewBox: '0 0 20 20', 'aria-hidden': 'true' });
+    svg('circle', ring, { cx: 10, cy: 10, r: 8, pathLength: 1 });
+    toast.addEventListener('click', () => {
+      dialog.showModal();
+      result.scrollIntoView({ block: 'nearest' });
+    });
+    // Only the visible result runs its countdown, including during bursts.
+    toast.addEventListener('animationend', (event) => {
+      if (event.target !== toast) return;
+      queue.shift();
+      status.replaceChildren(...queue.slice(0, 1));
+    });
+    queue.push(toast);
+
+    function showCleanup({ cleanup, cleanupId }) {
+      details.replaceChildren();
+      if (!cleanup) return;
+      const list = document.createElement('ul');
+      for (const [name, outcome] of [['Remote branch', cleanup.branch], ['Worktree', cleanup.worktree], ['Codex chat', cleanup.chat]]) {
+        const item = document.createElement('li');
+        item.textContent = name + ' · ' + outcome;
+        if (!completed.has(outcome)) item.className = 'warning';
+        list.append(item);
+      }
+      details.append(list);
+      const attention = cleanupId || list.querySelector('.warning');
+      note.textContent = attention ? 'Check cleanup' : '';
+      result.classList.toggle('check-cleanup', Boolean(attention));
+      if (!cleanupId) return;
+      const retry = document.createElement('button');
+      const warning = document.createElement('span');
+      retry.type = 'button';
+      retry.textContent = 'Retry cleanup';
+      action(retry, 'refresh', 'destructive');
+      retry.addEventListener('click', async () => {
+        retry.disabled = true;
+        retry.ariaBusy = 'true';
+        warning.textContent = ' Retrying…';
+        const response = await requestMerge(mergePath + '/cleanup', { cleanupId });
+        retry.ariaBusy = 'false';
+        if (response.ok && response.data.cleanup) showCleanup(response.data);
+        else {
+          warning.dataset.tone = 'failure';
+          warning.textContent = ' ' + (response.data.error || 'Could not confirm cleanup.');
+          retry.disabled = false;
+        }
+      });
+      details.append(retry, warning);
+    }
+    showCleanup(data);
+    if (queue.length === 1) status.append(toast);
+  };
+}
+
 export function createMergeActions(refresh, requestSettings, checkAuth) {
   const dialog = document.getElementById('merge-dialog');
   const form = document.getElementById('merge-form');
@@ -32,7 +117,7 @@ export function createMergeActions(refresh, requestSettings, checkAuth) {
   const error = document.getElementById('merge-error');
   const submit = document.getElementById('confirm-merge');
   const cancel = document.getElementById('cancel-merge');
-  const status = document.getElementById('merge-status');
+  const showResult = createMergeResults();
   action(submit, 'merge', 'primary');
   action(cancel, 'cancel');
   const merged = new Set();
@@ -43,53 +128,6 @@ export function createMergeActions(refresh, requestSettings, checkAuth) {
   dialog.addEventListener('cancel', (event) => {
     if (busy) event.preventDefault();
   });
-
-  function showResult(label, data) {
-    const result = document.createElement('section');
-    const message = document.createElement('p');
-    message.textContent = label + (data.status === 'already_merged' ? ' was already merged.' : ' merged.');
-    const details = document.createElement('div');
-    const dismiss = document.createElement('button');
-    dismiss.type = 'button';
-    dismiss.textContent = 'Dismiss';
-    action(dismiss, 'cancel');
-    dismiss.addEventListener('click', () => result.remove());
-    result.append(message, details, dismiss);
-    status.prepend(result);
-
-    function showCleanup({ cleanup, cleanupId }) {
-      details.replaceChildren();
-      if (!cleanup) return;
-      const list = document.createElement('ul');
-      for (const [name, outcome] of [['Remote branch', cleanup.branch], ['Worktree', cleanup.worktree], ['Codex chat', cleanup.chat]]) {
-        const item = document.createElement('li');
-        item.textContent = name + ' · ' + outcome;
-        list.append(item);
-      }
-      details.append(list);
-      if (!cleanupId) return;
-      const retry = document.createElement('button');
-      const warning = document.createElement('span');
-      retry.type = 'button';
-      retry.textContent = 'Retry cleanup';
-      action(retry, 'refresh', 'destructive');
-      retry.addEventListener('click', async () => {
-        retry.disabled = dismiss.disabled = true;
-        retry.ariaBusy = 'true';
-        warning.textContent = ' Retrying…';
-        const response = await requestMerge(mergePath + '/cleanup', { cleanupId });
-        retry.ariaBusy = 'false';
-        dismiss.disabled = false;
-        if (response.ok && response.data.cleanup) showCleanup(response.data);
-        else {
-          warning.textContent = ' ' + (response.data.error || 'Could not confirm cleanup.');
-          retry.disabled = false;
-        }
-      });
-      details.append(retry, warning);
-    }
-    showCleanup(data);
-  }
 
   async function open(trigger, target, methods, label) {
     selection = { trigger, target, label };

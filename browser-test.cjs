@@ -1240,8 +1240,8 @@ test('issue details confirm an exact green pull request and refresh after a merg
       },
     },
     read: async ({ number, path }) => {
-      const pulls = [50, 51, 52, 53, 54].map((number) => ({
-        number, path: '/example/demo/pull/' + number, head: number === 51 ? head : firstHead, base: 'main',
+      const pulls = [50, 512345678, 52, 53, 54].map((number) => ({
+        number, path: '/example/demo/pull/' + number, head: number === 512345678 ? head : firstHead, base: 'main',
         stage: number === 52 ? 'Draft' : 'In review', ci: number === 53 ? 'PENDING' : 'SUCCESS',
       }));
       if (closed) await finishRefresh.promise;
@@ -1264,7 +1264,7 @@ test('issue details confirm an exact green pull request and refresh after a merg
           return new Response(null, { status: 503 });
         }
         previews.push(number);
-        const oid = number === 51 ? head : firstHead;
+        const oid = number === 512345678 ? head : firstHead;
         const pullRequest = {
           number, state: 'OPEN', isDraft: false, headRefOid: oid, baseRefName: 'main',
           headRepository: { ...repository, id: 'repo' }, headRefName: 'task',
@@ -1295,7 +1295,7 @@ test('issue details confirm an exact green pull request and refresh after a merg
   const origin = 'http://localhost:' + server.address().port;
   const card = page.locator('[data-issue="10"]');
   const actions = page.getByRole('button', { name: /^Merge PR/ });
-  const selected = page.getByRole('button', { name: /^Merge PR.*#51$/ });
+  const selected = page.getByRole('button', { name: /^Merge PR.*#512345678$/ });
   const dialog = page.getByRole('dialog', { name: 'Merge pull request' });
 
   const anonymous = await browser.newPage();
@@ -1328,12 +1328,12 @@ test('issue details confirm an exact green pull request and refresh after a merg
   assert.equal((await checkedReview).status(), 409);
   await expect(actions).toHaveCount(2);
   await expect(page.getByText('GitHub requires approval before merging.')).toBeVisible();
-  assert.deepEqual(previews, [50, 51, 54]);
+  assert.deepEqual(previews, [50, 512345678, 54]);
   assert.deepEqual(mutations, []);
 
   await selected.click();
-  await expect(dialog.getByRole('link')).toHaveAttribute('href', 'https://github.com/example/demo/pull/51');
-  await expect(dialog.getByText('example/demo PR #51')).toBeVisible();
+  await expect(dialog.getByRole('link')).toHaveAttribute('href', 'https://github.com/example/demo/pull/512345678');
+  await expect(dialog.getByText('example/demo PR #512345678')).toBeVisible();
   await expect(dialog.getByText('main', { exact: true })).toBeVisible();
   await expect(dialog.getByText(firstHead, { exact: true })).toBeVisible();
   await expect(dialog.getByRole('combobox', { name: 'Merge method' })).toHaveValue('squash');
@@ -1365,7 +1365,7 @@ test('issue details confirm an exact green pull request and refresh after a merg
   const refreshed = page.waitForResponse((response) => {
     if (!response.url().endsWith('/pull-request-merges/preview')) return false;
     const target = response.request().postDataJSON();
-    return target.pullRequest.endsWith('/51') && target.head === newHead && response.ok();
+    return target.pullRequest.endsWith('/512345678') && target.head === newHead && response.ok();
   });
   const confirm = dialog.getByRole('button', { name: 'Confirm merge' });
   const stale = page.waitForRequest('**/pull-request-merges');
@@ -1380,25 +1380,83 @@ test('issue details confirm an exact green pull request and refresh after a merg
   await selected.click();
   await expect(dialog.getByText(newHead, { exact: true })).toBeVisible();
   await expect(cleanup).toBeChecked();
+  const boardTop = () => page.locator('#content').evaluate((node) => node.offsetTop);
+  const before = await boardTop();
   await confirm.click();
-  await expect(page.getByText('example/demo PR #51 merged.')).toBeVisible();
-  const status = page.locator('#merge-status');
-  await expect(status).toContainText('Remote branch · Could not confirm branch deletion.');
-  await expect(status).toContainText('Worktree · Skipped');
-  await expect(status).toContainText('Codex chat · Skipped');
-  await status.getByRole('button', { name: 'Retry cleanup' }).click();
-  await expect(status).toContainText('Remote branch · Already deleted.');
-  assert.equal(inspections, 2);
-  await expect(status).toContainText('PR #51 merged.');
-  await expect(status.getByRole('button', { name: 'Retry cleanup' })).toHaveCount(0);
+  const toast = page.locator('#merge-status button');
+  await expect(toast).toContainText('PR #512345678 merged.');
+  await expect(toast).toContainText('Check cleanup');
+  await expect(page.locator('#detail-link')).toBeFocused();
+  await expect(page.locator('#merge-status')).toHaveAttribute('role', 'status');
   await expect(selected).toHaveCount(0);
-  await expect(page.getByRole('button', { name: /^Merge PR.*#50$/ })).toBeVisible();
+  assert.equal(await boardTop(), before);
+
+  const ring = toast.locator('circle');
+  const playState = () => ring.evaluate((node) => node.getAnimations()[0].playState);
+  await expect.poll(() => ring.evaluate((node) => parseFloat(getComputedStyle(node).strokeDashoffset))).toBeGreaterThan(0);
+  // Slow both animations so the layout checks are independent of runner speed.
+  await toast.evaluate((node) => {
+    for (const animation of node.getAnimations({ subtree: true })) animation.playbackRate = 0.1;
+  });
+  await toast.hover();
+  await expect.poll(playState).toBe('paused');
+  await toast.focus();
+  await page.mouse.move(0, 0);
+  await expect.poll(playState).toBe('paused');
+  await toast.press('Enter');
+  const results = page.getByRole('dialog', { name: 'Merge results' });
+  await expect(results).toContainText('Remote branch · Could not confirm branch deletion.');
+  await expect(results).toContainText('Worktree · Skipped');
+  await expect(results).toContainText('Codex chat · Skipped');
+  await page.keyboard.press('Escape');
+  await expect(toast).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect.poll(playState).toBe('running');
+
+  // A second merge finishes before the first toast expires.
+  await page.route('**/pull-request-merges', (route) => route.fulfill({ json: { status: 'already_merged' } }));
+  await page.getByRole('button', { name: /^Merge PR.*#50$/ }).click();
+  await confirm.click();
+  await expect(actions).toHaveCount(0);
+  await expect(toast).toContainText('PR #512345678 merged.');
+  for (const [width, height] of [[1280, 720], [320, 568]]) {
+    await page.setViewportSize({ width, height });
+    const box = await toast.boundingBox();
+    assert.ok(await page.locator('#refresh').evaluate((button) => {
+      const { x, y, width, height } = button.getBoundingClientRect();
+      return button.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+    }));
+    assert.ok(box.x >= 0 && box.x + box.width <= width);
+    assert.ok(box.y >= (await page.locator('.roadmap-bar').boundingBox()).height);
+    assert.ok(box.y + box.height <= (await page.locator('#info').boundingBox()).y);
+  }
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await expect(ring).toBeHidden();
+  await toast.evaluate((node) => { node.getAnimations()[0].playbackRate = 10; });
+  await expect(toast).toContainText('PR #50 was already merged.', { timeout: 8000 });
+  await expect(toast).toHaveCSS('animation-timing-function', 'steps(1)');
+  await toast.evaluate((node) => node.getAnimations()[0].finish());
+  await expect(toast).toHaveCount(0);
+  await page.locator('#open-merges').press('Enter');
+  await expect(results).toContainText('PR #50 was already merged.');
+  await expect(results).toContainText('PR #512345678 merged.');
+  const retry = results.getByRole('button', { name: 'Retry cleanup' });
+  await page.route('**/pull-request-merges/cleanup', (route) => route.fulfill({
+    status: 409, json: { error: 'Cleanup is busy.' },
+  }), { times: 1 });
+  await retry.press('Enter');
+  await expect(results.locator('[data-tone="failure"]')).toHaveText('Cleanup is busy.');
+  await retry.click();
+  await expect(results).toContainText('Remote branch · Already deleted.');
+  assert.equal(inspections, 2);
+  await expect(retry).toHaveCount(0);
+  await results.getByRole('button', { name: 'Close' }).click();
   await expect(card).toHaveAttribute('data-s', 'pr');
   finishRefresh.resolve();
   await expect(actions).toHaveCount(0);
   await expect(card).toHaveAttribute('data-s', 'done');
   assert.deepEqual(mutations, [{
-    url: 'https://api.github.com/repos/example/demo/pulls/51/merge', sha: newHead, merge_method: 'squash',
+    url: 'https://api.github.com/repos/example/demo/pulls/512345678/merge', sha: newHead, merge_method: 'squash',
   }]);
 });
 

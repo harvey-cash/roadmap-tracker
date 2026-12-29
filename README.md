@@ -219,7 +219,9 @@ one merge. Only a newly confirmed dashboard merge with `cleanup: true`
 starts cleanup. A cancelled, rejected, uncertain or already merged PR leaves
 cleanup untouched.
 
-The result lists the merge and each cleanup action separately.
+Select the merge notification or **Merges** in the toolbar to see the
+merge and each cleanup action separately. Results stay available until
+you reload the page.
 
 - The tracker checks the source repository, default branch and protection
   status, then asks GitHub to delete the branch only if it still points to

@@ -223,7 +223,13 @@ h1 { margin: 2px 0 0; color: var(--text); font-size: clamp(18px, 4vw, 22px); lin
   scroll-padding-block-end: var(--sheet-height);
 }
 #tracker:has(#info:not([hidden])) { padding-bottom: var(--sheet-height); }
-:root:has(#info.expanded:not([hidden])) { --sheet-height: 82dvh; }
+:root:has(#info.expanded:not([hidden])) { --sheet-height: min(82dvh, 100dvh - 124px); }
+/* On narrow boards with both freshness actions, leave room below them. */
+@media (max-width: 640px) {
+  :root:has(#chat-toggle:not([hidden])):has(#info.expanded:not([hidden])) {
+    --sheet-height: min(82dvh, max(50dvh, 100dvh - 184px));
+  }
+}
 #info {
   position: fixed;
   z-index: 4;
@@ -521,20 +527,73 @@ button[aria-busy='true']::before {
   font-size: 13px;
 }
 
-#merge-status section {
+#merge-status {
+  position: fixed;
+  z-index: 3;
+  --merge-duration: 6s;
+  bottom: max(12px, env(safe-area-inset-bottom));
+  inset-inline: 8px;
+  width: fit-content;
+  max-width: calc(100% - 16px);
+  margin-inline: auto;
+}
+#tracker:has(#info:not([hidden])) #merge-status { bottom: calc(var(--sheet-height) + 8px); }
+#merge-status button {
+  font-size: 13px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  background: var(--raised);
+  border: 1px solid #484955;
+  border-radius: 12px;
+  box-shadow: 0 4px 18px #0006;
+  font-weight: 600;
+  animation: merge-timeout var(--merge-duration) linear forwards;
+}
+#merge-status svg { flex: none; color: var(--success); }
+#merge-status svg:first-child {
+  background: var(--success);
+  color: var(--bg);
+  border-radius: 50%;
+  padding: 2px;
+  width: 20px;
+  height: 20px;
+}
+#merge-status small { display: block; color: var(--warning); font-size: 12px; }
+@media (max-width: 640px) {
+  #merge-status { margin-left: 0; max-width: calc(100% - 108px); }
+  #merge-status button { font-size: 12px; gap: 6px; padding-inline: 6px; }
+}
+#merge-status circle {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-dasharray: 1;
+  transform-origin: center;
+  transform: rotate(-90deg);
+  animation: merge-countdown var(--merge-duration) linear forwards;
+}
+@keyframes merge-countdown { to { stroke-dashoffset: 1; } }
+@keyframes merge-timeout { 0%, 96% { opacity: 1; } 100% { opacity: 0; } }
+#merge-status:is(:hover, :focus-within) :is(button, circle),
+body:has(dialog:modal) #merge-status :is(button, circle) { animation-play-state: paused; }
+#merge-status:is(:hover, :focus-within) button { opacity: 1 !important; }
+@media (prefers-reduced-motion: reduce) {
+  #merge-status button { animation-timing-function: step-end; }
+  #merge-status svg:last-child { display: none; }
+}
+
+.roadmap-bar:has(~ #merge-results .check-cleanup) #open-merges { color: var(--warning); }
+#merge-history section {
   margin-block: 12px;
   padding: 12px;
   border: 1px solid var(--border);
   border-radius: 5px;
-  overflow-wrap: anywhere;
 }
-
-#merge-status p {
-  margin: 0 0 8px;
+#merge-history p {
+  margin: 0;
   font-weight: 600;
+  color: var(--success);
 }
-
-#merge-status section > div {
-  display: inline;
-  margin-right: 8px;
-}
+#merge-history ul { padding-left: 18px; }
