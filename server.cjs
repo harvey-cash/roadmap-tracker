@@ -6,6 +6,7 @@ const github = require('./github.cjs');
 const { retainReleasedAttributions } = require('./release-attribution.cjs');
 const { loadRegistrations, loadRoadmaps, parseIssueUrl, parseRepositoryUrl } = require('./roadmaps.cjs');
 const { openSettings } = require('./settings.cjs');
+const { openRoadmapChat } = require('./roadmap-chat.cjs');
 const { openCodexLauncher, readLauncherConfig } = require('./codex-launcher.cjs');
 const { createTailscaleIngress } = require('./tailscale-ingress.cjs');
 const { definitions, isCodexDefaults, isSettingValue, maxIssuesPerWave } = require('./settings.mjs');
@@ -30,6 +31,8 @@ const files = new Map([
   ['/dependencies.mjs', ['dependencies.mjs', 'text/javascript']],
   ['/markdown-it.mjs', ['node_modules/markdown-it/dist/browser/markdown-it.esm.min.mjs', 'text/javascript']],
   ['/sheet.mjs', ['sheet.mjs', 'text/javascript']],
+  ['/roadmap-chat.mjs', ['roadmap-chat.mjs', 'text/javascript']],
+  ['/roadmap-chat.css', ['roadmap-chat.css', 'text/css']],
   ['/tracker.mjs', ['tracker.mjs', 'text/javascript']],
   ['/merge-card.mjs', ['merge-card.mjs', 'text/javascript']],
   ['/codex-settings.mjs', ['codex-settings.mjs', 'text/javascript']],
@@ -98,12 +101,12 @@ function sameOrigin(req) {
     (!fetchSite || fetchSite === 'same-origin');
 }
 
-async function readJson(req) {
+async function readJson(req, limit = 2048) {
   const chunks = [];
   let bytes = 0;
   for await (const chunk of req.iterator({ destroyOnReturn: false })) {
     bytes += chunk.length;
-    if (bytes > 2048) return [413];
+    if (bytes > limit) return [413];
     chunks.push(chunk);
   }
   try {
@@ -146,6 +149,10 @@ function service({
   const settings = openSettings(join(cacheDir, 'settings.json'));
   const launcher = openCodexLauncher(codex, {
     lookupIssue, cacheDir, ...codexRuntime, getLaunchSettings: (url) => settings.getCodexSettings(url).effective,
+  });
+  const chat = launcher && openRoadmapChat({
+    cacheDir, connect: launcher.planningClient, auth: githubAuth, request: githubMergeFetch,
+    getSettings: settings.getCodexDefaults,
   });
   const tailscale = codex && createTailscaleIngress(codex.tailscale ?? {}, host, handleRequest);
   const registryFile = join(cacheDir, 'roadmaps.json');
@@ -302,6 +309,36 @@ function service({
     if (!codexBoardIssue(searchParams, issue))
       return [404, { error: 'Codex is unavailable for this roadmap issue.' }];
     return launcher.start(issue, canShareRequestedRepository, req.headers['x-codex-settings']);
+  }
+
+  async function chatResponse(req, params, authorized) {
+    if (!authorized || !chat || ['cross-site', 'same-site'].includes(req.headers['sec-fetch-site']))
+      return [403, { error: 'Roadmap chat requires operator access.' }];
+    const targets = params.getAll('roadmap');
+    const roadmap = targets.length === 1 && registry.get(parseIssueUrl(targets[0])?.url);
+    if (!roadmap || !launcher.supports(roadmap.repository))
+      return [404, { error: 'Configure Codex for this roadmap repository to use chat.' }];
+    let action;
+    const state = states.get(roadmap.url);
+    if (req.method === 'POST') {
+      if (!sameOrigin(req) || req.headers.origin !== 'https://' + host)
+        return [403, { error: 'Use the tracker origin for roadmap chat.' }];
+      if (req.headers['content-type'] !== 'application/json') return [415, { error: 'Send JSON.' }];
+      const [status, data] = await readJson(req, 24576);
+      if (status !== 200 || !Number.isSafeInteger(data?.version))
+        return [400, { error: 'Invalid chat action.' }];
+      if (!state?.snapshot) return [409, { error: 'Refresh this roadmap before continuing.' }];
+      action = data;
+    } else if (req.method !== 'GET') return [405, { error: 'Unsupported chat request.' }];
+    const response = await chat({
+      req, operator: req.headers['tailscale-user-login'], roadmap, action,
+      board: action && JSON.parse(state.snapshot.body),
+    });
+    if (action?.approve && state) {
+      state.next = 0;
+      if (state.pending) state.refreshAgain = true;
+    }
+    return response;
   }
 
   async function codexSettingsResponse(req, { pathname, searchParams }, tailscaleAuthorized) {
@@ -548,6 +585,11 @@ function service({
     }
     try {
       const url = new URL(req.url, 'http://localhost');
+      if (url.pathname === '/roadmap-chat') {
+        const [status, body] = await chatResponse(req, url.searchParams, tailscaleAuthorized);
+        res.writeHead(status, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify(body));
+      }
       if (url.pathname === '/codex-settings' || url.pathname === '/codex-issue-settings' || url.pathname === '/codex-models') {
         const [status, body] = await codexSettingsResponse(req, url, tailscaleAuthorized);
         res.writeHead(status, { 'Content-Type': 'application/json' });
@@ -666,6 +708,7 @@ function service({
         ? await launcher.summaries(snapshot, state.warning) : undefined;
       const meta = JSON.stringify({
         runs,
+        chatAvailable: Array.isArray(runs) && launcher.supports(registry.get(number).repository),
         at: snapshot?.at,
         version: snapshot?.version,
         warning: state.warning,

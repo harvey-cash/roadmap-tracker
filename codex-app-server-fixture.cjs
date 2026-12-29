@@ -25,6 +25,13 @@ async function appServerFixture(t, dir, { threadStarted, turnStarted, listModels
       switch (method) {
         case 'initialize': return reply({});
         case 'initialized': return;
+        case 'config/read': return reply({ config: { mcp_servers: { example: {} } } });
+        case 'skills/list': return reply({ data: [{ cwd: params.cwds[0], skills: [] }] });
+        case 'thread/resume': {
+          const thread = threads.get(params.threadId);
+          if (!thread) return reject();
+          return reply({ thread, cwd: thread.cwd, sandbox: { type: 'readOnly', networkAccess: false }, approvalPolicy: 'never' });
+        }
         case 'model/list':
           if (!listModels) return reject(-32601);
           return listModels({ params, reply, reject });

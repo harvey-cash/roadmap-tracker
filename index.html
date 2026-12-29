@@ -6,6 +6,7 @@
     <title>Roadmap tracker</title>
     <link rel="stylesheet" href="/tracker.css" />
     <link rel="stylesheet" href="/shell.css" />
+    <link rel="stylesheet" href="/roadmap-chat.css" />
     <script type="module" src="/tracker.mjs"></script>
   </head>
   <body>
@@ -159,6 +160,10 @@
       <div id="merge-status" role="status"></div>
       <div id="freshness">
         <span id="sync" role="status">Loading roadmaps…</span>
+        <button id="chat-toggle" aria-controls="planner" aria-expanded="false" hidden>
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 3h12q2 0 2 2v8q0 2-2 2H9l-5 3v-3q-2 0-2-2V5q0-2 2-2Zm2 5h8m-8 3h5"/></svg>
+          Codex
+        </button>
         <button id="refresh" class="close" disabled>Refresh</button>
       </div>
       <section id="empty-tabs" hidden>
@@ -172,5 +177,26 @@
         <a href="https://github.com/harvey-cash/roadmap-tracker" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
       </footer>
     </main>
+    <dialog id="planner" aria-labelledby="chat-title">
+      <header>
+        <div>
+          <h2 id="chat-title">Roadmap chat</h2>
+          <span id="chat-target"></span>
+        </div>
+        <button id="chat-collapse" aria-label="Collapse roadmap chat">×</button>
+      </header>
+      <div id="chat-history" role="log" aria-label="Planning conversation" tabindex="0"></div>
+      <section id="chat-progress" role="status"></section>
+      <form id="chat-form">
+        <select id="chat-workflow" aria-label="Planning workflow">
+          <option value="manage-roadmap">Manage roadmap</option>
+          <option value="build-a-plan">Build a plan</option>
+        </select>
+        <textarea id="chat-input" placeholder="What should we plan?" aria-label="Message Codex" maxlength="4000" rows="3" required></textarea>
+        <button type="submit" id="chat-send" aria-label="Send message">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10l6-6 6 6m-6-6v12"/></svg>
+        </button>
+      </form>
+    </dialog>
   </body>
 </html>

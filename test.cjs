@@ -2536,3 +2536,99 @@ test('Codex outcomes require fresh closing-link evidence and track the exact PR 
   card.closed = true;
   assert.equal(attention(card, linked).needs, false);
 });
+
+test('roadmap plan retries reconcile uncertain creation and partially linked changes', async () => {
+  const { publishPlan } = require('./roadmap-publish.cjs');
+  const roadmap = parseIssueUrl('https://github.com/example/demo/issues/1');
+  const item = (number) => ({ number, id: number + 10, html_url: 'https://github.com/example/demo/issues/' + number });
+  const items = [];
+  const children = [item(2)];
+  const links = [];
+  let hidden = true;
+  let deny = true;
+  let saved;
+  const publish = (plan) => publishPlan({
+    roadmap, plan, user: { token: 'fixture', userId: 33 }, current: () => true,
+    save: async () => { saved = structuredClone(plan); },
+    request: async (url, options) => {
+      const path = new URL(url).pathname;
+      if (options.method === 'GET') {
+        if (path.endsWith('/issues/1')) return Response.json(item(1));
+        if (path.endsWith('/sub_issues')) return Response.json(children);
+        if (path.endsWith('/blocked_by')) return Response.json(links);
+        return Response.json(hidden ? [] : items);
+      }
+      const body = JSON.parse(options.body);
+      if (path.endsWith('/issues')) {
+        items.push({ ...item(items.length + 3), ...body, user: { id: 33 } });
+        throw Error('Lost creation response');
+      }
+      if (path.endsWith('/sub_issues')) {
+        if (deny) return new Response(null, { status: 403 });
+        children.push(items[0]);
+        throw Error('Lost sub-issue response');
+      }
+      links.push({ id: body.issue_id });
+      throw Error('Lost dependency response');
+    },
+  });
+  const first = { id: 'fixture', drafts: [{ title: 'New', body: 'Work', blockedBy: ['#2'] }] };
+  assert.match(await publish(first), /unconfirmed/);
+  assert.match(await publish(saved), /unconfirmed/);
+  hidden = false;
+  assert.match(await publish(saved), /Issues read and write/);
+  assert.equal(saved.drafts[0].number, 3);
+  deny = false;
+  assert.match(await publish(saved), /Attaching/);
+  assert.match(await publish(saved), /Linking/);
+  assert.equal(await publish(saved), undefined);
+  assert.equal(saved.drafts[0].linked, true);
+  assert.equal(items.length, 1);
+  assert.equal(children.length, 2);
+  assert.deepEqual(links, [{ id: 12 }]);
+});
+
+test('private planning state resumes across restarts and rejects stale versions and unsafe proposals', async (t) => {
+  const { openRoadmapChat } = require('./roadmap-chat.cjs');
+  const cacheDir = await fs.mkdtemp(join(tmpdir(), 'chat-resume-'));
+  t.after(() => fs.rm(cacheDir, { recursive: true, force: true }));
+  const context = {
+    operator: 'owner', board: { issues: [] }, roadmap: parseIssueUrl('https://github.com/example/demo/issues/1'),
+  };
+  let sends = 0;
+  const client = {
+    close() {},
+    async request(method) {
+      switch (method) {
+        case 'config/read': return { config: {} };
+        case 'skills/list': return { data: [] };
+        case 'thread/start': return {
+          cwd: cacheDir, sandbox: { type: 'readOnly', networkAccess: false }, approvalPolicy: 'never',
+          thread: { id: 'test', ephemeral: false },
+        };
+        case 'turn/start': sends++; return { turn: { id: 'turn' } };
+        case 'thread/turns/list': return { data: [{
+          id: 'turn', status: 'completed', items: [{
+            type: 'agentMessage', text: JSON.stringify({
+              reply: 'Unsafe proposal', issues: [{ title: 'Cycle', body: 'Self', blockedBy: ['P1'] }],
+            }),
+          }],
+        }] };
+        default: throw Error('Unexpected request');
+      }
+    },
+  };
+  const chat = () => openRoadmapChat({
+    cacheDir, connect: async () => ({ cwd: cacheDir, client }), getSettings: () => ({}),
+  });
+  const action = { version: 0, message: 'Discuss', workflow: 'manage-roadmap' };
+  assert.equal((await chat()({ ...context, action }))[1].pending, true);
+  assert.equal((await chat()({ ...context, action }))[0], 409);
+  assert.equal(sends, 1);
+  assert.deepEqual((await chat()({ ...context, operator: 'other' }))[1].messages, []);
+  const [, resumed] = await chat()(context);
+  assert.match(resumed.error, /invalid plan/);
+  assert.equal(resumed.plan, undefined);
+  assert.equal(resumed.messages[0].message, 'Discuss');
+  assert.equal((await chat()({ ...context, action: { approve: 'forged', version: resumed.version } }))[0], 409);
+});
