@@ -1,3 +1,4 @@
+import { action } from './actions.mjs';
 import { codexReasoningEfforts } from './settings.mjs';
 
 export async function requestCodexSettings(values, endpoint = '/codex-settings') {
@@ -90,16 +91,16 @@ export function issueSettingsEditor(section, element, endpoint, close) {
   const model = element('select', element('label', fields, '', 'Issue model'));
   const modelStatus = element('p', fields);
   modelStatus.setAttribute('aria-live', 'polite');
-  const retry = element('button', fields, 'close', 'Retry loading models');
+  const retry = action(element('button', fields, '', 'Retry loading models'), 'refresh');
   retry.type = 'button';
   const effort = element('select', element('label', fields, '', 'Issue reasoning effort'));
   effort.add(new Option('', ''));
   const show = codexSelectors(model, modelStatus, retry, effort);
   const controls = element('div', fields, 'facts');
-  element('button', controls, 'close', 'Save overrides').type = 'submit';
-  const clear = element('button', controls, 'close', 'Clear overrides');
+  action(element('button', controls, '', 'Save overrides'), 'done', 'primary').type = 'submit';
+  const clear = action(element('button', controls, '', 'Clear overrides'), 'clear', 'destructive');
   clear.type = 'button';
-  const cancel = element('button', controls, 'close', 'Cancel');
+  const cancel = action(element('button', controls, '', 'Cancel'), 'cancel');
   cancel.type = 'button';
   cancel.onclick = () => close();
   const feedback = element('p', form);

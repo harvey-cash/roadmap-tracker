@@ -33,6 +33,7 @@ const files = new Map([
   ['/sheet.mjs', ['sheet.mjs', 'text/javascript']],
   ['/roadmap-chat.mjs', ['roadmap-chat.mjs', 'text/javascript']],
   ['/roadmap-chat.css', ['roadmap-chat.css', 'text/css']],
+  ['/actions.mjs', ['actions.mjs', 'text/javascript']],
   ['/tracker.mjs', ['tracker.mjs', 'text/javascript']],
   ['/merge-card.mjs', ['merge-card.mjs', 'text/javascript']],
   ['/codex-settings.mjs', ['codex-settings.mjs', 'text/javascript']],

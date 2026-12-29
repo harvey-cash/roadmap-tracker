@@ -1,3 +1,4 @@
+import { action } from './actions.mjs';
 import { describeCodexSettings, issueSettingsEditor, requestCodexSettings } from './codex-settings.mjs';
 import { beginRunRead } from './attention.mjs';
 
@@ -33,14 +34,14 @@ export function addCodexAction(details, element, issue, roadmap, reportRun, prev
   const section = element('div', details);
   section.hidden = true;
   const actions = element('div', section, 'facts');
-  const start = element('button', actions, 'close', 'Start with Codex');
+  const start = action(element('button', actions, '', 'Start with Codex'), 'start', 'launch-start');
   start.type = 'button';
-  const inspectRun = element('button', actions, 'close', 'Check run');
+  const inspectRun = action(element('button', actions, 'inspect-run', 'Check run'), 'refresh');
   inspectRun.hidden = true;
   inspectRun.onclick = () => inspect(true);
   const settingsEndpoint = new URL(lookup);
   settingsEndpoint.pathname = '/codex-issue-settings';
-  const edit = element('button', actions, 'close', 'Issue settings');
+  const edit = action(element('button', actions, '', 'Issue settings'), 'settings');
   edit.type = 'button';
   const editor = issueSettingsEditor(section, element, settingsEndpoint, (message) => {
     editor.hide();
@@ -56,11 +57,11 @@ export function addCodexAction(details, element, issue, roadmap, reportRun, prev
   const effective = element('p', form);
   element('p', form, '', 'Codex will have full access to host files and network without command approval prompts.');
   const controls = element('div', form, 'facts');
-  const confirm = element('button', controls, 'close', 'Confirm start');
+  const confirm = action(element('button', controls, '', 'Confirm start'), 'start', 'primary');
   confirm.type = 'submit';
-  const check = element('button', controls, 'close', 'Check run');
+  const check = action(element('button', controls, '', 'Check run'), 'refresh');
   check.type = 'button';
-  const cancel = element('button', controls, 'close', 'Cancel');
+  const cancel = action(element('button', controls, '', 'Cancel'), 'cancel');
   cancel.type = 'button';
   const status = element('p', section);
   status.setAttribute('role', 'status');
@@ -85,6 +86,8 @@ export function addCodexAction(details, element, issue, roadmap, reportRun, prev
     displayed = run;
     const active = activeStatuses.has(run?.status);
     start.disabled = confirm.disabled = active;
+    start.ariaBusy = String(run?.status === 'starting');
+    confirm.ariaBusy = 'false';
     inspectRun.hidden = !active;
     const moveFocus = active && form.contains(details.ownerDocument.activeElement);
     if (active && !form.hidden) {
@@ -119,11 +122,13 @@ export function addCodexAction(details, element, issue, roadmap, reportRun, prev
     if (waiting) {
       section.hidden = false;
       start.disabled = confirm.disabled = true;
+      start.ariaBusy = 'true';
       show('Codex is starting…');
       const result = await waiting;
       if (result.status !== 200 && result.status !== 202) failure = result.data;
       else previousStatus = result.data.status;
       if (!section.isConnected || attempt !== revision) return;
+      start.ariaBusy = 'false';
     }
     const read = beginRunRead();
     const { status: code, data } = await requestRun(lookup, 'GET');
@@ -186,6 +191,7 @@ export function addCodexAction(details, element, issue, roadmap, reportRun, prev
     clearTimeout(poll);
     const attempt = ++revision;
     confirm.disabled = check.disabled = cancel.disabled = true;
+    confirm.ariaBusy = 'true';
     show('Codex is starting…');
     const read = beginRunRead();
     const waiting = requestRun(endpoint, 'POST', JSON.stringify({ issue }), expectedSettings);
@@ -194,6 +200,7 @@ export function addCodexAction(details, element, issue, roadmap, reportRun, prev
     pendingStarts.delete(issueKey);
     if (!section.isConnected || attempt !== revision) return;
     confirm.disabled = check.disabled = cancel.disabled = false;
+    confirm.ariaBusy = 'false';
     if (data.id && !reportRun(data, read)) return inspect();
     if (code === 200 || code === 202) {
       if (code === 202) startedId = data.id;

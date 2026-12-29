@@ -1,4 +1,5 @@
 /* global document, location, history, scrollY, scrollTo, innerHeight, window, ResizeObserver, getComputedStyle */
+import { action, addIcon, svg } from './actions.mjs';
 import { attention, noteRun, reviewPull } from './attention.mjs';
 import { routeDependencies } from './dependencies.mjs';
 import { issueDescription, sheetControls } from './sheet.mjs';
@@ -36,26 +37,10 @@ const releaseStates = {
   unmerged: 'Not merged',
   unknown: 'Release unknown',
 };
-const glyphs = {
-  warning: 'M8 1.5 15 14H1ZM8 6v3m0 2.5v.1',
-  todo: 'M5 8a3 3 0 1 0 6 0 3 3 0 1 0-6 0',
-  doing: 'M8 2.5a5.5 5.5 0 1 1-5.5 5.5',
-  pr: 'M4 4v8m8-1V6a2 2 0 0 0-2-2H8m2-2L8 4l2 2M2.5 4a1.5 1.5 0 1 0 3 0 1.5 1.5 0 1 0-3 0m8 8a1.5 1.5 0 1 0 3 0 1.5 1.5 0 1 0-3 0',
-  done: 'm3 8 3 3 7-7',
-  you: 'M8 2 14 8 8 14 2 8Z',
-  agent: 'M8 2v3m0 6v3M2 8h3m6 0h3M5 5h6v6H5Z',
-};
 function element(tag, parent, className, text) {
   const node = document.createElement(tag);
   if (className) node.className = className;
   if (text !== undefined) node.textContent = text;
-  parent.append(node);
-  return node;
-}
-
-function svg(tag, parent, attrs) {
-  const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
-  for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
   parent.append(node);
   return node;
 }
@@ -116,20 +101,7 @@ function releaseGroups(issues, attributions) {
 function icon(parent, key) {
   const wrap = element('span', parent, labels[key] ? 'mark' : 'sig ' + key);
   wrap.dataset.s = key;
-  const shape = svg('svg', wrap, {
-    width: 15,
-    height: 15,
-    viewBox: '0 0 16 16',
-    'aria-hidden': 'true',
-  });
-  svg('path', shape, {
-    d: glyphs[key],
-    fill: 'none',
-    stroke: 'currentColor',
-    'stroke-width': 1.6,
-    'stroke-linecap': 'round',
-    'stroke-linejoin': 'round',
-  });
+  addIcon(wrap, key);
   return wrap;
 }
 
@@ -587,6 +559,7 @@ function render(snapshot, waveLimit) {
 
   function showStatus(issue) {
     const { label, reasons, actions = [] } = issue.presentation;
+    info.classList.toggle('ready-to-start', issue.presentation.ready);
     const text = [label, ...reasons, ...actions].join(' · ');
     const status = info.querySelector('.sheet-status');
     if (status.textContent !== text) {
@@ -701,15 +674,15 @@ function render(snapshot, waveLimit) {
         updateCodex = addCodexAction(launch, element, issueLink.href, 'https://github.com' + snapshot.path,
           (run, read) => noteRun(issue.path, run, read), issue.presentation.run);
       if (primary) {
-        link(actions, (reviewPull(issue) ? 'Review PR' : 'View PR') + ' on GitHub ↗', primary.path);
+        action(link(actions, (reviewPull(issue) ? 'Review PR' : 'View PR') + ' on GitHub', primary.path), 'external');
       } else if (waiting.length) {
-        const inspect = element('button', actions, '', 'Inspect blockers');
+        const inspect = action(element('button', actions, '', 'Inspect blockers'), 'warning');
         inspect.onclick = () => {
           setExpanded(true);
           info.querySelector('.refs :is(button, a)')?.focus();
         };
       } else {
-        link(actions, 'View issue on GitHub ↗', issue.path);
+        action(link(actions, 'View issue on GitHub', issue.path), 'external');
       }
       const details = element('div', info, 'full');
       const changes = snapshot.releaseAttributions?.[issue.id] ?? [];
@@ -829,6 +802,7 @@ function switchBoard(url, open, startup) {
 async function showRoadmaps() {
   refreshButton.disabled = true;
   refreshButton.textContent = 'Refresh';
+  action(refreshButton, 'refresh');
   sync.classList.add('busy');
   sync.textContent = 'Loading roadmaps…';
   const controls = document.querySelectorAll('.roadmap-bar button');
@@ -847,6 +821,7 @@ async function showRoadmaps() {
     sync.classList.remove('busy');
     sync.textContent = 'Cannot load registered roadmaps. Check your connection and permissions.';
     refreshButton.textContent = 'Retry';
+    action(refreshButton, 'refresh');
     refreshButton.disabled = false;
   }
 }
@@ -1132,6 +1107,8 @@ const retryCodexModels = document.getElementById('retry-codex-models');
 const codexEffort = document.getElementById('codex-reasoning-effort');
 const cleanupDefault = document.getElementById('cleanup-default');
 const sharedFields = settingsDialog.querySelectorAll('fieldset:not(#codex-settings-form fieldset)');
+action(clearOverride, 'clear', 'destructive');
+action(document.getElementById('reset-codex-defaults'), 'clear', 'destructive');
 let loadedSettings;
 let loadedCodexSettings;
 const showCodexSelectors = codexSelectors(codexModel, codexModelStatus, retryCodexModels, codexEffort);
