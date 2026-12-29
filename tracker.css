@@ -265,6 +265,19 @@ body:has(#info:not([hidden])) { padding-bottom: var(--sheet-height); }
   border-radius: 4px;
 }
 #detail-close { min-width: 44px; font-size: 20px; }
+.more-description { align-self: center; color: var(--accent); font-size: 12px; }
+.description { margin-top: 8px; display: flow-root; }
+.description.empty { color: var(--muted); font-style: italic; }
+.description a[inert] { color: inherit; text-decoration: none; }
+.description :is(h1, h2, h3, h4, h5, h6) { font-size: 1.1em; }
+.description :is(ul, ol) { padding-inline-start: 1.6em; }
+.description blockquote { border-left: 3px solid var(--border); padding-left: 10px; margin-inline: 0; }
+.description pre { white-space: pre-wrap; background: var(--bg); padding: 10px; border-radius: 7px; }
+.description code { font-size: 1em; background: var(--bg); }
+.description > :first-child { margin-top: 0; }
+.description > :last-child { margin-bottom: 0; }
+#info:not(.expanded) .description { max-height: 3lh; overflow: clip; }
+#info:not(.expanded) .description * { margin-block: 0; padding-block: 0; font-size: inherit; line-height: inherit; }
 .ih h3 { margin: 3px 0; font-size: 16px; }
 #detail-link { color: var(--text); text-decoration: none; }
 #detail-link:hover { text-decoration: underline; }

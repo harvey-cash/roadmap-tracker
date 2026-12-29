@@ -17,6 +17,8 @@ const defaultCache = () => process.env.TRACKER_CACHE || resolve(__dirname, 'road
 const cacheLimit = 12;
 const refreshLimit = 2;
 const maxBytes = 1024 * 1024;
+// Budget descriptions separately so board metadata and releases keep their existing allowance.
+const descriptionBytes = 16 * maxBytes;
 const refreshMs = 59000;
 const files = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
@@ -26,6 +28,7 @@ const files = new Map([
   ['/snapshots.mjs', ['snapshots.mjs', 'text/javascript']],
   ['/attention.mjs', ['attention.mjs', 'text/javascript']],
   ['/dependencies.mjs', ['dependencies.mjs', 'text/javascript']],
+  ['/markdown-it.mjs', ['node_modules/markdown-it/dist/browser/markdown-it.esm.min.mjs', 'text/javascript']],
   ['/sheet.mjs', ['sheet.mjs', 'text/javascript']],
   ['/tracker.mjs', ['tracker.mjs', 'text/javascript']],
   ['/merge-card.mjs', ['merge-card.mjs', 'text/javascript']],
@@ -400,7 +403,7 @@ function service({
 
   async function load(number, state) {
     const [saved, history] = await Promise.all([
-      readSavedJson(file(number), maxBytes + 4096),
+      readSavedJson(file(number), maxBytes + descriptionBytes + 4096),
       readSavedJson(historyFile(number), maxBytes),
     ]);
     if (history && Number.isFinite(Date.parse(history.at)) &&
@@ -471,11 +474,22 @@ function service({
         previous = waveHistory(saved, limit, previous);
       const waves = waveHistory(data, limit, previous);
       const releaseAttributions = retainReleasedAttributions(data.releaseAttributions, saved?.releaseAttributions);
-      let body = JSON.stringify({ ...data, releaseAttributions, waveHistory: waves });
-      if (Buffer.byteLength(body) > maxBytes && data.releaseAttributions) {
-        body = JSON.stringify({ ...data, releaseAttributions: undefined, waveHistory: waves });
+      const board = { ...data, releaseAttributions, waveHistory: waves };
+      const issues = data.issues.map(({ body, ...card }) => card);
+      const boardSize = () => Buffer.byteLength(JSON.stringify({ ...board, issues }));
+      if (boardSize() > maxBytes) {
+        delete board.releaseAttributions;
+        if (boardSize() > maxBytes) throw Error('Roadmap exceeds tracker snapshot limit');
       }
-      if (Buffer.byteLength(body) > maxBytes) throw Error('Roadmap exceeds tracker snapshot limit');
+      let remaining = descriptionBytes;
+      for (const [index, { body }] of data.issues.entries()) {
+        if (typeof body !== 'string') continue;
+        const bytes = Buffer.byteLength(JSON.stringify(body)) + 8; // ,"body":
+        if (bytes > remaining) continue;
+        issues[index].body = body;
+        remaining -= bytes;
+      }
+      const body = JSON.stringify({ ...board, issues });
       const at = new Date().toISOString();
       state.history = { at, limit, waves };
       state.snapshot = { number, body, at, limit, version: version(body), observed, pulls };

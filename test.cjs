@@ -642,10 +642,12 @@ test('given multiple GitHub pages, when read, then all children and connection p
         },
       };
     if (query.includes('nodes(ids:')) {
+      assert.match(query, / body /);
       const ids = JSON.parse(query.match(/nodes\(ids:(\[.*?\])\)/)[1]);
       return {
         nodes: ids.map((id) => ({
           ...nodes.find((node) => node.id === id),
+          body: 'Description ' + id,
           blockedBy: id === '500' ? page(blockers.slice(0, 25), 26, 'more-blockers') : page([]),
           labels:
             id === '501'
@@ -668,6 +670,8 @@ test('given multiple GitHub pages, when read, then all children and connection p
   assert.equal(calls.length, 5);
   assert.equal(graph.issues.length, 26);
   assert.equal(graph.external.length, 26);
+  assert.equal(graph.issues[25].body, 'Description 525');
+  assert.equal(graph.external[0].body, undefined);
   assert.equal(graph.issues[1].status, 'doing');
 });
 
@@ -852,6 +856,20 @@ test('release metadata cannot make an otherwise valid snapshot too large', async
   assert.equal(Object.hasOwn(data.roadmap, 'releaseAttributions'), false);
   assert.equal(Buffer.byteLength(JSON.stringify(data.roadmap)), byteLimit - 1);
   assert.equal(data.roadmap.issues[0].number, 1);
+});
+
+test('large descriptions survive an offline restart without displacing the board', async (t) => {
+  const cacheDir = await fs.mkdtemp(join(tmpdir(), 'tracker-descriptions-'));
+  t.after(() => fs.rm(cacheDir, { recursive: true, force: true }));
+  const body = 'x'.repeat(60000);
+  const cards = Array.from({ length: 20 }, (_, i) => issue(i + 1, [], { body }));
+  const origin = await start(t, { cacheDir, read: async (target) => snapshot(target, cards) });
+  const fresh = await waitForSnapshot(origin, 285, (data) => !data.refreshing && data.roadmap);
+  assert.equal(fresh.roadmap.issues.at(-1).body, body);
+  const offline = await start(t, { cacheDir, read: async () => { throw Error('Offline'); } });
+  const cached = await waitForSnapshot(offline, 285, (data) => data.warning);
+  assert.equal(cached.version, fresh.version);
+  assert.equal(cached.roadmap.issues[0].body, body);
 });
 
 test('a board restart retains only verified release evidence for matching visible merged PRs', async (t) => {

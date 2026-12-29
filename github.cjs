@@ -114,7 +114,7 @@ async function request(query, signal) {
   const { stdout } = await promisify(execFile)(
     process.env.TRACKER_GH || 'gh',
     ['api', 'graphql', '--hostname', 'github.com', '-f', 'query=' + query],
-    { signal, maxBuffer: 2 * 1024 * 1024, env },
+    { signal, maxBuffer: 8 * 1024 * 1024, env },
   );
   const { data, errors } = JSON.parse(stdout);
   if (!data || errors?.length) throw Error('Incomplete GitHub response');
@@ -173,7 +173,7 @@ async function read(roadmap, graphql = request, canShare, runPulls) {
   for (let offset = 0; offset < ids.length; offset += batchSize) {
     const batch = ids.slice(offset, offset + batchSize);
     const { nodes } = await get(
-      `{nodes(ids:${JSON.stringify(batch)}){... on Issue{${fields} ${names.map((name) => connection(name)).join(' ')}}}}`,
+      `{nodes(ids:${JSON.stringify(batch)}){... on Issue{${fields} body ${names.map((name) => connection(name)).join(' ')}}}}`,
     );
     if (nodes?.length !== batch.length) throw Error('Incomplete GitHub children');
     for (const [index, node] of nodes.entries()) {
@@ -241,6 +241,7 @@ async function read(roadmap, graphql = request, canShare, runPulls) {
     if (pulls.length) releasePulls.set(issue.id, pulls);
     return {
       ...issue,
+      body: node.body ?? '',
       closed: node.state === 'CLOSED',
       after: after.sort(),
       labels,
