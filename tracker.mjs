@@ -738,7 +738,7 @@ let outsideClickController;
 let tabs;
 let snapshot;
 let waveLimit;
-const retry = document.getElementById('retry');
+const refreshButton = document.getElementById('refresh');
 const freshness = document.getElementById('freshness');
 const feed = snapshots(showSnapshot, (...args) => tabs.setBadge(...args));
 
@@ -762,7 +762,7 @@ function showSnapshot(entry) {
       : entry.roadmap ? 'Snapshot time unavailable' : '',
   ].filter(Boolean).join(' · ') || 'Waiting for GitHub…';
   sync.classList.toggle('busy', entry.refreshing);
-  retry.hidden = !entry.warning && (!saved || !entry.roadmap);
+  refreshButton.disabled = entry.refreshing;
   if (entry.roadmap && (snapshot !== entry.roadmap || waveLimit !== entry.waveLimit)) {
     snapshot = entry.roadmap;
     waveLimit = entry.waveLimit;
@@ -770,7 +770,7 @@ function showSnapshot(entry) {
   }
 }
 
-function switchBoard(url, open) {
+function switchBoard(url, open, startup) {
   if (roadmap !== url || !url) {
     save();
     roadmap = url;
@@ -781,17 +781,19 @@ function switchBoard(url, open) {
     document.getElementById('empty-tabs').hidden = Boolean(url);
     document.getElementById('roadmap-override-form').hidden = !url;
     freshness.hidden = !url;
-    retry.hidden = true;
+    refreshButton.disabled = true;
     sync.classList.add('busy');
     sync.textContent = 'Checking GitHub…';
     document.title = url ? roadmapLabel(url) : 'Roadmap tracker';
     showGitHubAuth();
   }
-  feed.select(url, open);
+  const reload = startup && performance.getEntriesByType('navigation')[0]?.type === 'reload';
+  feed.select(url, open, reload);
 }
 
 async function showRoadmaps() {
-  retry.hidden = true;
+  refreshButton.disabled = true;
+  refreshButton.textContent = 'Refresh';
   sync.classList.add('busy');
   sync.textContent = 'Loading roadmaps…';
   const controls = document.querySelectorAll('.roadmap-bar button');
@@ -809,14 +811,14 @@ async function showRoadmaps() {
   } catch {
     sync.classList.remove('busy');
     sync.textContent = 'Cannot load registered roadmaps. Check your connection and permissions.';
-    retry.hidden = false;
+    refreshButton.textContent = 'Retry';
+    refreshButton.disabled = false;
   }
 }
 
-retry.onclick = () => {
+refreshButton.onclick = () => {
   if (!tabs) return showRoadmaps();
-  sync.classList.add('busy');
-  update();
+  feed.refresh(true);
 };
 
 const githubSignIn = document.getElementById('github-sign-in');

@@ -1111,6 +1111,48 @@ test('wave history seeds from an older snapshot and survives cache loss and rest
   assert.deepEqual(anotherBoard.roadmap.waveHistory, [[1, ['4', '1', '3']], [2, ['2']]]);
 });
 
+test('forced refresh stays due at capacity and shares the next read for that board', async (t) => {
+  const dir = await fs.mkdtemp(join(tmpdir(), 'roadmap-refresh-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const calls = [];
+  const gates = new Map();
+  const origin = await start(t, {
+    cacheDir: dir,
+    refreshInterval: 600000,
+    read: async (roadmap) => {
+      calls.push(roadmap.url);
+      await gates.get(roadmap.url)?.promise;
+      return snapshot(roadmap, [issue(calls.length)]);
+    },
+  });
+  const force = async (number) => (await fetch(origin + '/snapshot' + query(number), {
+    headers: { 'X-Tracker-Refresh': '1' },
+  })).json();
+  const settled = (number) => waitForSnapshot(origin, number, (data) => !data.refreshing);
+  await settled(285);
+  await settled(282);
+  const occupied = Promise.withResolvers();
+  gates.set(roadmapUrl(123), occupied);
+  gates.set(roadmapUrl(999), occupied);
+  await force(123);
+  await force(999);
+  const queued = await force(285);
+  assert.equal(queued.refreshing, true);
+  assert.equal(queued.roadmap.issues[0].number, 1);
+  assert.equal(calls.length, 4);
+  occupied.resolve();
+  await settled(123);
+  await settled(999);
+  const delayed = Promise.withResolvers();
+  gates.set(roadmapUrl(285), delayed);
+  await waitForSnapshot(origin, 285, (data) => data.refreshing);
+  await Promise.all([force(285), force(285)]);
+  delayed.resolve();
+  assert.equal((await settled(285)).roadmap.issues[0].number, 5);
+  assert.equal((await settled(282)).roadmap.issues[0].number, 2);
+  assert.deepEqual(calls, [285, 282, 123, 999, 285].map(roadmapUrl));
+});
+
 test('given concurrent roadmap reads, when GitHub is slow or fails, then HTTP stays available and cached roadmaps stay isolated', async (t) => {
   const dir = await fs.mkdtemp(join(tmpdir(), 'roadmap-cache-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));

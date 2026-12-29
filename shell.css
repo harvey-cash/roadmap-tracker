@@ -186,6 +186,10 @@
   padding: 8px 12px 0;
 }
 
+#refresh {
+  flex-shrink: 0;
+}
+
 #build {
   border-top: 1px solid var(--border);
   color: var(--muted);

@@ -131,7 +131,7 @@ export function createTabs(registered, requested, change, register) {
     manager.close();
     if (!startup) history.replaceState(null, '', boardUrl(url));
     paint(startup ? null : url);
-    change(active, open);
+    change(active, open, startup);
   }
 
   function close(url) {

@@ -31,6 +31,79 @@ const makeIssue = (number, after = [], extra = {}) => ({
   ...extra,
 });
 
+test('reload and Refresh check a recent board, share work and recover in place', async (t) => {
+  const dir = await fs.mkdtemp(join(tmpdir(), 'roadmap-browser-refresh-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  let title = 'Initial';
+  let gate;
+  let fail = false;
+  let reads = 0;
+  const server = service({
+    roadmaps: ['https://github.com/example/demo/issues/285'],
+    cacheDir: dir,
+    refreshInterval: 600000,
+    read: async ({ number, path }) => {
+      reads++;
+      await gate?.promise;
+      if (fail) throw Error('Offline');
+      return { number, path, title: 'Fixture roadmap', issues: [makeIssue(1, [], { title })], external: [] };
+    },
+  });
+  await new Promise((resolve) => server.listen(0, 'localhost', resolve));
+  t.after(() => closeTestServer(server));
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 320, height: 720 } });
+  page.setDefaultTimeout(10000);
+  const button = page.getByRole('button', { name: 'Refresh', exact: true });
+  const sync = page.locator('#sync');
+  const detail = page.locator('#detail-link');
+  await page.goto('http://localhost:' + server.address().port);
+  await page.locator('[data-issue="1"]').click();
+  await expect(detail).toContainText('Initial');
+  assert.equal(reads, 1);
+
+  title = 'Reloaded';
+  gate = Promise.withResolvers();
+  await page.reload();
+  await expect(detail).toContainText('Initial');
+  await expect(sync).toContainText('Checking GitHub');
+  await expect(button).toBeDisabled();
+  assert.equal(reads, 2);
+  await page.reload();
+  await expect(detail).toContainText('Initial');
+  gate.resolve();
+  await expect(detail).toContainText('Reloaded');
+  await expect(button).toBeEnabled();
+  assert.equal(reads, 2);
+
+  title = 'Updated';
+  gate = Promise.withResolvers();
+  await button.evaluate((node) => { node.click(); node.click(); });
+  await expect.poll(() => reads).toBe(3);
+  await expect(button).toBeDisabled();
+  await expect(sync).toContainText('Checking GitHub');
+  await expect(detail).toContainText('Reloaded');
+  gate.resolve();
+  await expect(detail).toContainText('Updated');
+  await expect(sync).toHaveText(/^Last sync/);
+  assert.equal(reads, 3);
+
+  const buttonHeight = (await button.boundingBox()).height;
+  fail = true;
+  await button.click();
+  await expect(sync).toHaveText(/GitHub refresh failed.*Saved snapshot/);
+  assert.equal((await button.boundingBox()).height, buttonHeight);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);
+  await expect(detail).toContainText('Updated');
+  fail = false;
+  title = 'Recovered';
+  await button.click();
+  await expect(detail).toContainText('Recovered');
+  await expect(sync).toHaveText(/^Last sync/);
+  assert.equal(reads, 5);
+});
+
 test('wave headings reflect GitHub issue closure after a refresh', async (t) => {
   const dir = await fs.mkdtemp(join(tmpdir(), 'roadmap-browser-completion-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));

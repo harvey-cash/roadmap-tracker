@@ -599,7 +599,12 @@ function service({
         return res.end(JSON.stringify({ warning: 'Tracker busy · retrying' }));
       }
       // Reserve a slot for foreground traffic even with several browser windows.
-      const limit = url.searchParams.has('background') ? refreshLimit - 1 : refreshLimit;
+      const background = url.searchParams.has('background');
+      const limit = background ? refreshLimit - 1 : refreshLimit;
+      // Leave a requested read due for the next poll if both slots are busy.
+      // An existing read already satisfies the request, including a background read.
+      if (!background && !state.pending && req.headers['x-tracker-refresh'] === '1')
+        state.next = 0;
       if (!state.pending && Date.now() >= state.next && active < limit) {
         active++;
         state.loaded ??= load(number, state);
