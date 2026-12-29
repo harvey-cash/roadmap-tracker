@@ -176,7 +176,9 @@ continue to use the existing GitHub CLI identity.
    The policy maps each repository to the numeric GitHub IDs of its authorized
    operators. Look up an operator with `gh api users/LOGIN --jq .id`. Keep the
    client secret in the server's private environment file.
-3. On an enabled board, select **Settings → Sign in with GitHub**. The tracker checks that
+3. On an enabled board, select **Sign in with GitHub** in the toolbar or
+   **Settings**. The tracker restores the selected board and issue on return.
+   Check access or sign out in **Settings**. The tracker checks that
    the user is allowlisted, the app installation can write contents, and the
    user has push permission in that repository. A GitHub account with access
    to the board can still have read-only authorization. GitHub branch rules
