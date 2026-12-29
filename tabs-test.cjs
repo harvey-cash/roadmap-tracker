@@ -124,6 +124,54 @@ test('missing registrations and unavailable storage leave switching and reorderi
   await expect(tabs.first()).toBeFocused();
 });
 
+test('active and background badges hide zero counts through failed refreshes and recovery', async (t) => {
+  const { page, origin } = await fixture(t, 2);
+  await page.clock.install();
+  let needs = false;
+  let offline = false;
+  await page.route('**/snapshot?*', async (route) => {
+    if (offline) return route.abort();
+    const url = new URL(route.request().url()).searchParams.get('roadmap');
+    const data = snapshot(Number(url.split('/').at(-1)), needs);
+    data.at = await page.evaluate(() => new Date().toISOString());
+    return route.fulfill({ json: data });
+  });
+
+  const links = page.locator('#roadmaps a');
+  async function check(link, n) {
+    const count = Number(needs);
+    const cue = offline ? 'Saved count · ' : '';
+    await expect(link).toHaveAccessibleName(`example/studio #${n} · ${cue}${count} need your attention`);
+    const badge = link.locator('.badge');
+    await expect(badge).toHaveText(needs ? (offline ? '1?' : '1') : '');
+    if (needs) await expect(badge).toBeVisible();
+    else await expect(badge).toHaveCSS('display', 'none');
+  }
+
+  await page.goto(origin);
+  await check(links.first(), 1);
+  await expect(links.last()).toHaveAccessibleName('example/studio #2 · Attention count unavailable');
+  await expect(links.last().locator('.badge')).toHaveText('…');
+  await expect(links.last().locator('.badge')).toBeVisible();
+  await page.clock.fastForward(5000);
+  await check(links.last(), 2);
+
+  async function refresh() {
+    await page.clock.fastForward(65000);
+    await check(links.first(), 1);
+    await page.clock.fastForward(5000);
+    await check(links.last(), 2);
+  }
+
+  for (const next of [true, false]) {
+    offline = true;
+    await refresh();
+    offline = false;
+    needs = next;
+    await refresh();
+  }
+});
+
 test('foreground switches cancel slow work, rotate background reads and preserve saved evidence', async (t) => {
   const { page, origin } = await fixture(t, 12);
   await page.clock.install();
