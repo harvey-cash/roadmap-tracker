@@ -419,6 +419,11 @@ function openCodexLauncher(options, {
       }
       return summaries;
     },
+    async planningClient(repository) {
+      if (!appServerConfigured || !checkouts.has(repository)) throw Error('Planning unavailable');
+      const cwd = await checkoutRoot(checkouts.get(repository).checkout, repository, git);
+      return { cwd, client: await connect(appServerSocket) };
+    },
     async listModels() {
       if (!appServerConfigured) throw Error('Codex App Server is unavailable');
       const client = await connect(appServerSocket);

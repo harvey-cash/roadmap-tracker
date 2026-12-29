@@ -7,6 +7,7 @@ import { maxIssuesPerWave } from './settings.mjs';
 import { codexSelectors, requestCodexSettings } from './codex-settings.mjs';
 import { addCodexAction } from './codex-card.mjs';
 import { createMergeActions } from './merge-card.mjs';
+import { createRoadmapChat } from './roadmap-chat.mjs';
 import { createTabs, roadmapLabel } from './tabs.mjs';
 import { snapshots, stale } from './snapshots.mjs';
 
@@ -733,7 +734,7 @@ function render(snapshot, waveLimit) {
 
   header.addEventListener('click', () => choose(null, true));
   document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape' && selected && !document.querySelector('dialog[open]')) closeSheet();
+    if (event.key === 'Escape' && selected && !document.querySelector('dialog:modal')) closeSheet();
   }, { signal });
 
   function layout() {
@@ -772,6 +773,8 @@ const refreshButton = document.getElementById('refresh');
 const freshness = document.getElementById('freshness');
 const feed = snapshots(showSnapshot, (...args) => tabs.setBadge(...args));
 
+const planning = createRoadmapChat(() => feed.refresh(true));
+
 function boardEndpoint(path) {
   const endpoint = new URL(path, location.href);
   if (roadmap) endpoint.searchParams.set('roadmap', roadmap);
@@ -783,6 +786,7 @@ function update() {
 }
 
 function showSnapshot(entry) {
+  planning.select(roadmap, entry.chatAvailable);
   const saved = stale(entry);
   sync.textContent = [
     entry.warning,
@@ -804,6 +808,7 @@ function switchBoard(url, open, startup) {
   if (roadmap !== url || !url) {
     save();
     roadmap = url;
+    planning.select(url);
     storageKey = url && 'roadmap-tracker:context:v1:' + url;
     snapshot = null;
     content.replaceChildren();

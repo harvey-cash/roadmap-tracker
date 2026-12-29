@@ -71,6 +71,7 @@ export function snapshots(show, badge) {
       refreshing: false,
       waveLimit: previous?.waveLimit ?? maxIssuesPerWave.initial,
       ...board,
+      chatAvailable: board.refreshing && !board.roadmap && !previous?.roadmap ? undefined : board.chatAvailable === true,
       next: Date.now() + (data.refreshing ? 2000 : minute),
     };
     if (!background && revision !== settingsRevision) entry.waveLimit = activeLimit;

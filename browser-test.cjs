@@ -2054,3 +2054,161 @@ test('dense boards wrap, preserve paths and navigate history behind the issue sh
   await page.keyboard.press('Escape');
   await expect(card(14)).toBeFocused();
 });
+
+test('roadmap chat survives tab switches and a lost turn response and publishes only after approval', async (t) => {
+  const dir = await fs.mkdtemp(join(await fs.realpath(tmpdir()), 'roadmap-chat-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const { host, socketPath, operator, setLogin } = await codexBrowserIngress(t, dir);
+  const repo = 'https://github.com/example/demo/issues/';
+  const roadmaps = [repo + '1', repo + '2'];
+  const drafts = [
+    { title: 'Export data', body: 'Implement CSV.', blockedBy: [] },
+    { title: 'Download', body: 'Offer a link.', blockedBy: ['P1'] },
+  ];
+  const app = await appServerFixture(t, dir, {
+    threadStarted(result) {
+      result.sandbox = { type: 'readOnly', networkAccess: false };
+    },
+    turnStarted({ accept, thread, turn, socket }) {
+      const first = thread.turns.length === 0;
+      const response = first ? { reply: 'Which format?', issues: [] } : { reply: 'Review these', issues: drafts };
+      turn.items.push({ type: 'agentMessage', text: JSON.stringify(response) });
+      turn.status = 'completed';
+      if (first) {
+        accept();
+        socket.terminate();
+        return false;
+      }
+    },
+  });
+  const item = (number) => ({ id: number + 100, number, html_url: repo + number });
+  const children = [];
+  const blockers = [];
+  let creations = 0;
+  let writes = 0;
+  let signedIn = false;
+  let reads = 0;
+  const server = service({
+    host, roadmaps, cacheDir: dir,
+    codex: {
+      tailscale: { socketPath, users: [operator] }, appServerSocket: app.socketPath,
+      repositories: { 'example/demo': { checkout: dir, base: 'main' } },
+    },
+    codexRuntime: { git: async (cwd, args) => args[0] === 'remote' ? 'git@github.com:example/demo.git' : cwd },
+    read: async ({ number, path }) => {
+      reads++;
+      return { number, path, title: 'Board ' + number, issues: children.map((child) => makeIssue(child.number)), external: [] };
+    },
+    githubAuth: {
+      handle: () => false,
+      authorizeMerge: async () => signedIn && { token: 'fixture', userId: 1 },
+      isCurrentMergeSession: () => true,
+    },
+    githubMergeFetch: async (url, options) => {
+      const path = new URL(url).pathname;
+      if (options.method === 'POST') {
+        writes++;
+        const body = JSON.parse(options.body);
+        if (path.endsWith('/issues')) return Response.json(item(20 + ++creations));
+        if (path.endsWith('/1/sub_issues')) children.push(item(body.sub_issue_id - 100));
+        else if (path.endsWith('/22/dependencies/blocked_by')) blockers.push(body.issue_id);
+        else throw Error('Unexpected write');
+        return Response.json({});
+      }
+      if (path.endsWith('/issues/1')) return Response.json(item(1));
+      if (path.endsWith('/sub_issues')) return Response.json(children);
+      return Response.json(blockers.map((id) => ({ id })));
+    },
+  });
+  await server.listenTailscale();
+  await new Promise((resolve) => server.listen(0, 'localhost', resolve));
+  t.after(() => closeTestServer(server));
+  const endpoint = '/roadmap-chat?roadmap=' + encodeURIComponent(roadmaps[0]);
+  const origin = 'http://' + host;
+  assert.equal((await fetch('http://localhost:' + server.address().port + endpoint)).status, 403);
+  setLogin(null);
+  assert.equal((await fetch(origin + endpoint)).status, 403);
+  setLogin(operator);
+  assert.equal((await fetch(origin + endpoint, { method: 'POST', headers: { Origin: 'https://other.example' } })).status, 403);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8000);
+  await page.goto(origin);
+  const panel = page.locator('#planner');
+  const toggle = page.locator('#chat-toggle');
+  const input = page.locator('#chat-input');
+  await toggle.click();
+  await expect(panel).toContainText('example/demo #1');
+  await page.locator('#chat-workflow').selectOption('build-a-plan');
+  let interrupt = true;
+  await page.route('**/roadmap-chat?*', async (route) => {
+    if (interrupt && route.request().method() === 'POST') {
+      interrupt = false;
+      await route.fetch();
+      return route.abort();
+    }
+    await route.continue();
+  });
+  await input.fill('Export the list');
+  await input.press('Enter');
+  await panel.getByRole('button', { name: 'Reconnect' }).click();
+  await expect(input).toHaveValue('');
+  await expect(panel).toContainText('Which format?');
+  await expect(panel).toContainText('built-in planning guide');
+  assert.equal(app.turns.length, 1);
+  assert.deepEqual(app.turns[0].params.sandboxPolicy, { type: 'readOnly', networkAccess: false });
+  const start = app.requests.find((request) => request.method === 'thread/start');
+  assert.equal(start.params.config.mcp_servers.example.enabled, false);
+  assert.equal(start.params.config.features.apps, false);
+  await page.locator('#roadmaps a').nth(1).click();
+  await expect(panel).toContainText('example/demo #2');
+  await expect(panel).not.toContainText('Which format?');
+  await page.locator('#roadmaps a').first().click();
+  await expect(panel).toContainText('Which format?');
+  await input.press('Escape');
+  await expect(panel).toBeHidden();
+  await expect(toggle).toBeFocused();
+  await page.setViewportSize({ width: 375, height: 720 });
+  await toggle.click();
+  await expect(panel).toContainText('Which format?');
+  await page.locator('#chat-workflow').selectOption('manage-roadmap');
+  await input.fill('CSV');
+  await input.press('Enter');
+  await expect(panel).toContainText('Blocked by P1');
+  assert.equal(app.turns[0].thread.id, app.turns[1].thread.id);
+  assert.equal(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth), true);
+  const publish = panel.getByRole('button', { name: 'Approve & publish to GitHub' });
+  await publish.click();
+  await expect(panel).toContainText('Sign in with an authorized GitHub account');
+  assert.equal(writes, 0);
+  signedIn = true;
+  await panel.getByRole('button', { name: 'Reconnect' }).click();
+  await expect(page.locator('#chat-progress')).toHaveText('');
+  const previousReads = reads;
+  interrupt = true;
+  await publish.click();
+  await panel.getByRole('button', { name: 'Reconnect' }).waitFor();
+  await expect(publish).toBeDisabled();
+  await panel.getByRole('button', { name: 'Reconnect' }).click();
+  await expect(panel).toContainText('Published to GitHub');
+  await expect(panel.getByRole('link', { name: '#21' })).toHaveAttribute('href', repo + '21');
+  assert.equal(creations, 2);
+  assert.deepEqual(blockers, [121]);
+  await expect.poll(() => reads).toBeGreaterThan(previousReads);
+
+  app.forgetThread(app.turns[1].thread.id);
+  await input.fill('Another export');
+  await input.press('Enter');
+  await panel.getByRole('button', { name: 'Start fresh' }).click();
+  await expect(panel).toContainText('Your next message starts a new conversation');
+  await expect(input).toHaveValue('Another export');
+  assert.equal(app.turns.length, 2);
+  await input.press('Enter');
+  await expect(panel.getByText('Which format?', { exact: true })).toHaveCount(2);
+  assert.equal(app.turns.length, 3);
+  assert.notEqual(app.turns[2].thread.id, app.turns[1].thread.id);
+  assert.equal(creations, 2);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('[data-issue="22"]')).toBeVisible();
+});
