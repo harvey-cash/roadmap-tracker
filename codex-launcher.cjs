@@ -102,7 +102,7 @@ function publicRun(run) {
 }
 
 function openCodexLauncher(options, {
-  lookupIssue, cacheDir, getDefaults = () => ({ model: null, reasoningEffort: null }),
+  lookupIssue, cacheDir, getLaunchSettings = () => ({ model: null, reasoningEffort: null }),
   git = runGit, connect = connectAppServer, reconcileInterval = 5000,
 }) {
   if (!options) return null;
@@ -279,7 +279,7 @@ function openCodexLauncher(options, {
       await persistStatus();
   }).catch(() => { storageFault = true; });
 
-  async function start(issue, canShareRequestedRepository) {
+  async function start(issue, canShareRequestedRepository, expectedSettings) {
     await ready;
     const checkout = checkouts.get(issue.repository);
     if (!checkout) return [404, { error: 'No Codex checkout configured for this repository.' }];
@@ -288,7 +288,9 @@ function openCodexLauncher(options, {
     if (active.size >= activeLimit) return [503, { error: 'The Codex launcher is busy.' }];
     if (storageFault) return [503, { error: errors.storage_unavailable[1] }];
 
-    const { model, reasoningEffort } = getDefaults();
+    const { model, reasoningEffort } = getLaunchSettings(issue.url);
+    if (expectedSettings !== undefined && expectedSettings !== JSON.stringify([model, reasoningEffort]))
+      return [409, { error: 'Codex settings changed. Cancel and review the new settings before starting.' }];
     const startedAt = Date.now();
     const run = {
       id: randomUUID(), issue: issue.url, status: 'starting', base: checkout.base, startedAt, updatedAt: startedAt,

@@ -301,6 +301,9 @@ test('a newer snapshot without access supersedes the first private lookup', asyn
 test('unchanged board revisions reconcile the open sheet, confirmation and access', async (t) => {
   const { page, origin } = await fixture(t, 1);
   await page.clock.install();
+  await page.route('**/codex-issue-settings?*', (route) => route.fulfill({
+    json: { effective: { model: null, reasoningEffort: null } },
+  }));
   const failed = { id: 'run-A', issue: board(20), status: 'failed' };
   const paused = { id: 'run-B', issue: board(20), status: 'awaiting-input' };
   let runs = [failed];

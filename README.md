@@ -497,9 +497,18 @@ list is unavailable or a saved model is missing, retry loading the list.
 The tracker keeps the saved model until you change or reset it.
 
 Select **Inherit from Codex** for either setting to omit that override.
-**Reset Codex defaults** omits both overrides. Select an effort
+**Reset Codex defaults** clears both installation defaults. Select an effort
 supported by the chosen model. Settings are saved on the tracker and leave the
 service account's Codex configuration and existing runs intact.
+
+To override either setting, open an issue and choose **Issue settings**.
+Each field shows its inherited value. Choose **Inherit** for one field and
+**Save overrides** to keep only the other, or use **Clear overrides** to
+reset both. These settings follow the GitHub issue across roadmaps.
+
+**Start with Codex** shows the effective model and reasoning effort before
+confirmation. Each issue override takes priority over its installation
+default. If neither is set, the confirmation shows **Codex configuration**.
 
 The tracker applies a configured model when creating the thread and starting
 its first turn. It applies a configured reasoning effort when starting that

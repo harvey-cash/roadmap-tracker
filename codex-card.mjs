@@ -1,10 +1,12 @@
+import { describeCodexSettings, issueSettingsEditor, requestCodexSettings } from './codex-settings.mjs';
 import { beginRunRead } from './attention.mjs';
 
 const pendingStarts = new Map();
 const activeStatuses = new Set(['starting', 'running', 'awaiting-input', 'unconfirmed']);
 
-async function requestRun(endpoint, method, body) {
+async function requestRun(endpoint, method, body, expectedSettings) {
   const headers = {};
+  if (expectedSettings) headers['X-Codex-Settings'] = expectedSettings;
   if (body) headers['Content-Type'] = 'application/json';
   try {
     const response = await fetch(endpoint, {
@@ -36,9 +38,22 @@ export function addCodexAction(details, element, issue, roadmap, reportRun, prev
   const inspectRun = element('button', actions, 'close', 'Check run');
   inspectRun.hidden = true;
   inspectRun.onclick = () => inspect(true);
+  const settingsEndpoint = new URL(lookup);
+  settingsEndpoint.pathname = '/codex-issue-settings';
+  const edit = element('button', actions, 'close', 'Issue settings');
+  edit.type = 'button';
+  const editor = issueSettingsEditor(section, element, settingsEndpoint, (message) => {
+    editor.hide();
+    start.hidden = edit.hidden = false;
+    edit.focus();
+    if (message) settingsStatus.textContent = message;
+  });
+  const settingsStatus = element('p', section);
+  settingsStatus.setAttribute('aria-live', 'polite');
   const form = element('form', section, 'codex-form');
   form.hidden = true;
   element('p', form, '', 'Start Codex for ' + target + '?');
+  const effective = element('p', form);
   element('p', form, '', 'Codex will have full access to host files and network without command approval prompts.');
   const controls = element('div', form, 'facts');
   const confirm = element('button', controls, 'close', 'Confirm start');
@@ -54,6 +69,8 @@ export function addCodexAction(details, element, issue, roadmap, reportRun, prev
   let revision = 0;
   let startedId;
   let displayed;
+  let settingsRead;
+  let expectedSettings;
 
   function show(text = '', run) {
     const chat = run?.chatTitle || run?.threadId;
@@ -70,9 +87,9 @@ export function addCodexAction(details, element, issue, roadmap, reportRun, prev
     start.disabled = confirm.disabled = active;
     inspectRun.hidden = !active;
     const moveFocus = active && form.contains(details.ownerDocument.activeElement);
-    if (active) {
+    if (active && !form.hidden) {
       form.hidden = true;
-      start.hidden = false;
+      start.hidden = edit.hidden = false;
     }
     const text = {
       starting: 'Codex is starting…',
@@ -137,14 +154,29 @@ export function addCodexAction(details, element, issue, roadmap, reportRun, prev
     }
   }
 
-  start.addEventListener('click', () => {
-    form.hidden = false;
-    start.hidden = true;
-    confirm.focus();
-  });
+  async function loadSettings(editing) {
+    const read = settingsRead = requestCodexSettings(null, settingsEndpoint);
+    settingsStatus.textContent = 'Loading Codex settings…';
+    try {
+      const settings = await read;
+      if (settingsRead !== read || !section.isConnected || section.hidden) return;
+      settingsStatus.textContent = '';
+      if (!editing && start.disabled) return;
+      start.hidden = edit.hidden = true;
+      if (editing) return editor.open(settings);
+      effective.textContent = describeCodexSettings(settings.effective);
+      expectedSettings = JSON.stringify([settings.effective.model, settings.effective.reasoningEffort]);
+      form.hidden = false;
+      confirm.focus();
+    } catch (error) {
+      if (settingsRead === read) settingsStatus.textContent = error.message;
+    }
+  }
+  start.onclick = () => loadSettings(false);
+  edit.onclick = () => loadSettings(true);
   cancel.addEventListener('click', () => {
     form.hidden = true;
-    start.hidden = false;
+    start.hidden = edit.hidden = false;
     start.focus();
   });
   check.addEventListener('click', () => inspect(true));
@@ -156,7 +188,7 @@ export function addCodexAction(details, element, issue, roadmap, reportRun, prev
     confirm.disabled = check.disabled = cancel.disabled = true;
     show('Codex is starting…');
     const read = beginRunRead();
-    const waiting = requestRun(endpoint, 'POST', JSON.stringify({ issue }));
+    const waiting = requestRun(endpoint, 'POST', JSON.stringify({ issue }), expectedSettings);
     pendingStarts.set(issueKey, waiting);
     const { status: code, data } = await waiting;
     pendingStarts.delete(issueKey);
@@ -167,7 +199,7 @@ export function addCodexAction(details, element, issue, roadmap, reportRun, prev
       if (code === 202) startedId = data.id;
       presentRun(data);
       form.hidden = true;
-      start.hidden = false;
+      start.hidden = edit.hidden = false;
     } else {
       displayed = data;
       show(data.error || 'Could not start Codex.', data);
@@ -181,6 +213,10 @@ export function addCodexAction(details, element, issue, roadmap, reportRun, prev
     if (!section.isConnected) return;
     if (!authorized) {
       revision++;
+      settingsRead = undefined;
+      settingsStatus.textContent = '';
+      editor.hide();
+      edit.hidden = false;
       section.hidden = form.hidden = true;
       start.hidden = check.disabled = cancel.disabled = false;
       startedId = undefined;
