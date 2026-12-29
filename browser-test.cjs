@@ -1135,7 +1135,7 @@ test('workflow actions highlight the next step on desktop and mobile', async (t)
     t.after(pending.resolve);
     let merges = 0;
     await page.route('**/pull-request-merges/preview', (route) => route.fulfill({
-      json: { ...route.request().postDataJSON(), methods: ['squash'] },
+      json: { ...route.request().postDataJSON(), title: 'Review ' + 'x'.repeat(70), methods: ['merge'] },
     }));
     await page.route('**/pull-request-merges', async (route) => {
       merges++;
@@ -1180,10 +1180,42 @@ test('workflow actions highlight the next step on desktop and mobile', async (t)
     await merge.press('Enter');
     const confirm = button('Confirm merge');
     await primary(confirm);
+    const dialog = page.getByRole('dialog', { name: 'Merge pull request' });
+    const cancel = button('Cancel');
+    const cleanup = dialog.getByRole('checkbox');
+    await expect(cancel).toBeFocused();
+    await page.keyboard.press('Shift+Tab');
+    await expect(cleanup).toBeFocused();
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Tab');
+    await expect(confirm).toBeFocused();
+    assert.ok(await dialog.evaluate((node) => node.scrollWidth <= node.clientWidth));
+    await page.keyboard.press('Escape');
+    await expect(merge).toBeFocused();
+    await page.route('**/settings?*', (route) => route.abort(), { times: 1 });
+    await merge.press('Enter');
+    await expect(dialog.getByRole('alert')).toContainText('Could not load the merge method');
+    await expect(confirm).toBeDisabled();
+    await cancel.click();
+    await merge.press('Enter');
+    await expect(confirm).toBeEnabled();
+    if (width === 375) {
+      for (const viewport of [{ width: 568, height: 320 }, { width: 320, height: 568 }]) {
+        await page.setViewportSize(viewport);
+        await expect(confirm).toBeInViewport({ ratio: 1 });
+        await expect(cancel).toBeInViewport({ ratio: 1 });
+        const summary = dialog.locator('.merge-review');
+        assert.ok(await summary.evaluate((node) => node.scrollWidth <= node.clientWidth));
+        await summary.press('End');
+        await expect(dialog.locator('#cleanup-help')).toBeInViewport();
+      }
+    }
+    const bounds = await confirm.boundingBox();
     assert.equal(merges, 0);
     await confirm.click();
     const busy = button('Merging…');
     await expect(busy).toBeDisabled();
+    assert.deepEqual(await busy.boundingBox(), bounds);
     await expect(busy).toHaveAttribute('aria-busy', 'true');
     await expect(busy).toHaveCSS('cursor', 'progress');
     assert.equal(await busy.evaluate((node) => getComputedStyle(node, '::before').animationName),
@@ -1192,6 +1224,7 @@ test('workflow actions highlight the next step on desktop and mobile', async (t)
     await expect(page.getByRole('alert')).toHaveText('Access expired.');
     await expect(confirm).toBeDisabled();
     await expect(confirm).toHaveCSS('cursor', 'not-allowed');
+    assert.deepEqual(await confirm.boundingBox(), bounds);
     assert.equal(merges, 1);
     await button('Cancel').click();
     await expect(merge).toHaveCount(0);
@@ -1216,6 +1249,7 @@ test('issue details confirm an exact green pull request and refresh after a merg
   const newHead = 'b'.repeat(40);
   const authorization = { userId: 42, login: 'approved-user', token: 'ghu_merge_fixture' };
   let inspections = 0;
+  let squashMergeAllowed = true;
   let failNextPreview = false;
   const previews = [];
   const mutations = [];
@@ -1266,7 +1300,7 @@ test('issue details confirm an exact green pull request and refresh after a merg
         previews.push(number);
         const oid = number === 51 ? head : firstHead;
         const pullRequest = {
-          number, state: 'OPEN', isDraft: false, headRefOid: oid, baseRefName: 'main',
+          number, title: 'Improve issue links', state: 'OPEN', isDraft: false, headRefOid: oid, baseRefName: 'main',
           headRepository: { ...repository, id: 'repo' }, headRefName: 'task',
           baseRepository: repository, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN',
           reviewDecision: number === 54 ? 'REVIEW_REQUIRED' : null,
@@ -1277,7 +1311,7 @@ test('issue details confirm an exact green pull request and refresh after a merg
           },
         };
         return Response.json({ data: { repository: {
-          ...repository, defaultBranchRef: { name: 'main' }, squashMergeAllowed: true, pullRequest,
+          ...repository, defaultBranchRef: { name: 'main' }, squashMergeAllowed, pullRequest,
         } } });
       }
       assert.equal(options.method, 'PUT');
@@ -1333,10 +1367,28 @@ test('issue details confirm an exact green pull request and refresh after a merg
 
   await selected.click();
   await expect(dialog.getByRole('link')).toHaveAttribute('href', 'https://github.com/example/demo/pull/51');
-  await expect(dialog.getByText('example/demo PR #51')).toBeVisible();
+  await expect(dialog.getByRole('link')).toHaveText('Improve issue links #51');
+  await expect(dialog.getByText('example/demo', { exact: true })).toBeVisible();
   await expect(dialog.getByText('main', { exact: true })).toBeVisible();
   await expect(dialog.getByText(firstHead, { exact: true })).toBeVisible();
-  await expect(dialog.getByRole('combobox', { name: 'Merge method' })).toHaveValue('squash');
+  await expect(dialog.getByRole('combobox')).toHaveCount(0);
+  const confirm = dialog.getByRole('button', { name: 'Confirm merge' });
+  await expect(dialog.getByRole('alert')).toHaveText(/Merge commit.*Settings → Pull requests/);
+  await expect(confirm).toBeDisabled();
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(selected).toBeFocused();
+  await page.locator('#open-settings').click();
+  const method = page.getByRole('combobox', { name: 'Default merge method' });
+  await expect(method).toHaveValue('merge');
+  assert.deepEqual(await method.locator('option').allTextContents(), ['Merge commit', 'Squash and merge', 'Rebase and merge']);
+  await method.selectOption('squash');
+  await page.getByRole('button', { name: 'Save merge method' }).click();
+  await page.getByText('Settings saved.').waitFor();
+  await page.reload();
+  await page.locator('#open-settings').click();
+  await expect(method).toHaveValue('squash');
+  await page.locator('#close-settings').click();
+  await selected.click();
   const cleanup = dialog.getByRole('checkbox', { name: 'Clean up after merge' });
   await expect(cleanup).toBeEnabled();
   await expect(cleanup).not.toBeChecked();
@@ -1360,6 +1412,29 @@ test('issue details confirm an exact green pull request and refresh after a merg
 
   await selected.click();
   await expect(cleanup).toBeChecked();
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ width: 568, height: 320 });
+  const reminder = dialog.getByText(/Cleanup on.*Uncommitted and ignored/);
+  await expect(dialog.locator('#cleanup-help')).not.toBeInViewport();
+  await expect(reminder).toBeInViewport({ ratio: 1 });
+  const bounds = await confirm.boundingBox();
+  await cleanup.uncheck();
+  await expect(reminder).toBeHidden();
+  assert.deepEqual(await confirm.boundingBox(), bounds);
+  await cleanup.check();
+  await expect(reminder).toBeInViewport({ ratio: 1 });
+  squashMergeAllowed = false;
+  await confirm.click();
+  await expect(dialog.getByRole('alert')).toHaveText(/Squash and merge.*Settings → Pull requests/);
+  await expect(reminder).toBeHidden();
+  assert.deepEqual(await confirm.boundingBox(), bounds);
+  await page.setViewportSize(viewport);
+  await expect(confirm).toBeDisabled();
+  assert.deepEqual(mutations, []);
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  squashMergeAllowed = true;
+  await selected.click();
+  await expect(cleanup).toBeEnabled();
   await cleanup.uncheck();
   head = newHead;
   const refreshed = page.waitForResponse((response) => {
@@ -1367,7 +1442,6 @@ test('issue details confirm an exact green pull request and refresh after a merg
     const target = response.request().postDataJSON();
     return target.pullRequest.endsWith('/51') && target.head === newHead && response.ok();
   });
-  const confirm = dialog.getByRole('button', { name: 'Confirm merge' });
   const stale = page.waitForRequest('**/pull-request-merges');
   await confirm.click();
   assert.equal((await stale).postDataJSON().cleanup, false);

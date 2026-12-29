@@ -146,8 +146,9 @@ function service({
     repo?.visibility === 'PUBLIC' || allowed.has(repo?.nameWithOwner?.toLowerCase());
   const canShareRequestedRepository = (repo, requested) =>
     repo?.nameWithOwner?.toLowerCase() === requested.repository && canShare(repo);
-  const merger = mergePullRequests && githubAuth ? createPullRequestMerger(githubAuth, githubMergeFetch) : null;
   const settings = openSettings(join(cacheDir, 'settings.json'));
+  const mergeMethod = () => settings.get('mergeMethod').trackerDefault;
+  const merger = mergePullRequests && githubAuth ? createPullRequestMerger(githubAuth, githubMergeFetch, mergeMethod) : null;
   const launcher = openCodexLauncher(codex, {
     lookupIssue, cacheDir, ...codexRuntime, getLaunchSettings: (url) => settings.getCodexSettings(url).effective,
   });
@@ -413,6 +414,7 @@ function service({
 
   const roadmapSettings = (url) => ({
     roadmap: url,
+    mergeMethod: mergeMethod(),
     cleanupAfterMerge: settings.get('cleanupAfterMerge').trackerDefault,
     maxIssuesPerWave: settings.get('maxIssuesPerWave', 'roadmap', url),
   });
@@ -433,7 +435,8 @@ function service({
     if (!definition || (override ? definition.issueScope !== scope : scope !== 'tracker'))
       return [400, { error: 'Choose a supported setting and scope.' }];
     if (!(override && value === null) && !isSettingValue(definition, value))
-      return [400, { error: name === 'cleanupAfterMerge' ? 'Choose true or false.' :
+      return [400, { error: name === 'mergeMethod' ? 'Choose a supported merge method.' :
+        name === 'cleanupAfterMerge' ? 'Choose true or false.' :
         `Enter a whole number from ${definition.min} to ${definition.max}.` }];
     try {
       await settings.save(name, value, override ? url : undefined);
