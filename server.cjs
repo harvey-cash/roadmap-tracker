@@ -257,11 +257,11 @@ function service({
     const roads = params.getAll('roadmap');
     const roadmap = roads.length === 1 && parseIssueUrl(roads[0]);
     if (!launcher.supports(issue.repository) || !registry.has(roadmap?.url)) return false;
-    const snapshot = states.get(roadmap.url)?.snapshot;
-    if (!snapshot) return false;
-    return JSON.parse(snapshot.body).issues.some((card) =>
+    const state = states.get(roadmap.url);
+    if (!state?.snapshot) return false;
+    return JSON.parse(state.snapshot.body).issues.some((card) =>
       typeof card.path === 'string' && card.path.toLowerCase() === issue.path &&
-      !card.closed && !card.cancelled);
+      !card.closed && !card.cancelled) && state;
   }
 
   async function codexResponse(req, { pathname, searchParams }, tailscaleAuthorized) {
@@ -271,9 +271,9 @@ function service({
     if (req.method === 'GET' && pathname === '/codex-runs') {
       const issues = searchParams.getAll('issue');
       const issue = issues.length === 1 && parseIssueUrl(issues[0]);
-      if (!tailscaleAuthorized || !issue || !codexBoardIssue(searchParams, issue))
-        return [200, { available: false }];
-      return [200, { available: true, authMode: 'tailscale', run: await launcher.forIssue(issue.url) ?? null }];
+      const state = tailscaleAuthorized && issue && codexBoardIssue(searchParams, issue);
+      if (!state) return [200, { available: false }];
+      return [200, { available: true, authMode: 'tailscale', run: await launcher.forIssue(issue.url, state) ?? null }];
     }
     if (!tailscaleAuthorized) return [403, { error: 'Codex launching requires operator authorization.' }];
     if (req.method === 'GET' && pathname.startsWith('/codex-runs/')) {
@@ -458,7 +458,9 @@ function service({
   async function refresh(number, state) {
     try {
       const target = registry.get(number);
-      const data = await read(target, undefined, configured.has(number) ? undefined : canShare);
+      const observed = Date.now();
+      const pulls = launcher ? new Map() : undefined;
+      const data = await read(target, undefined, configured.has(number) ? undefined : canShare, pulls);
       if (data.path !== target.path || data.number !== target.number)
         throw Error('Unexpected GitHub roadmap');
       const limit = roadmapSettings(number).maxIssuesPerWave.effective;
@@ -475,7 +477,7 @@ function service({
       if (Buffer.byteLength(body) > maxBytes) throw Error('Roadmap exceeds tracker snapshot limit');
       const at = new Date().toISOString();
       state.history = { at, limit, waves };
-      state.snapshot = { number, body, at, limit, version: version(body) };
+      state.snapshot = { number, body, at, limit, version: version(body), observed, pulls };
       state.warning = '';
     } catch (error) {
       const message = /exceeds tracker/.test(error.message) ? error.message : '';
@@ -622,7 +624,13 @@ function service({
       await state.loaded;
       const snapshot = state.snapshot;
       const refreshing = !!state.pending || Date.now() >= state.next;
+      // Private, opt-in metadata only. Never written to disk or hashed into
+      // the public snapshot version. Reuse the bounded tab refresh queue.
+      const runs = snapshot && tailscaleAuthorized && req.headers['x-tracker-runs'] === '1' &&
+        req.headers['sec-fetch-site'] !== 'same-site'
+        ? await launcher.summaries(snapshot, state.warning) : undefined;
       const meta = JSON.stringify({
+        runs,
         at: snapshot?.at,
         version: snapshot?.version,
         warning: state.warning,

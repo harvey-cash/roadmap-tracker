@@ -3,7 +3,8 @@ const { randomUUID } = require('node:crypto');
 const { mkdir, realpath } = require('node:fs/promises');
 const { isAbsolute, join, resolve } = require('node:path');
 const { promisify } = require('node:util');
-const { parseRepositoryUrl } = require('./roadmaps.cjs');
+const { summarizeRun } = require('./codex-outcomes.cjs');
+const { parseRepositoryUrl, parseIssueUrl } = require('./roadmaps.cjs');
 const { AppServerResponseError, connectAppServer } = require('./codex-app-server.cjs');
 const { cleanLocalRun } = require('./local-cleanup.cjs');
 const { maxRecords, openRunJournal } = require('./codex-run-journal.cjs');
@@ -152,6 +153,7 @@ function openCodexLauncher(options, {
   function finish(run, status, error) {
     active.delete(run.issue);
     stopMonitor(run);
+    run.updatedAt = Date.now();
     run.status = status;
     run.error = error;
     return persistStatus();
@@ -161,17 +163,23 @@ function openCodexLauncher(options, {
     return [errors[error][0], publicRun(run)];
   }
 
-  function applyTurn(run, turn) {
+  function applyTurn(run, turn, flags) {
     if (!turn || turn.id !== run.turnId || active.get(run.issue) !== run) return;
     switch (turn.status) {
       case 'completed': return finish(run, 'completed');
       case 'interrupted': return finish(run, 'interrupted');
       case 'failed': return finish(run, 'failed', 'codex_failed');
-      case 'inProgress':
-        if (run.status === 'running') return;
-        run.status = 'running';
+      case 'inProgress': {
+        const inputSupported = Array.isArray(flags);
+        const status = inputSupported && flags.includes('waitingOnUserInput') ? 'awaiting-input' : 'running';
+        if (run.status === status && run.inputSupported === inputSupported) return;
+        run.inputSupported = inputSupported;
+        run.updatedAt = Date.now();
+        run.status = status;
         delete run.error;
         return persistStatus();
+      }
+      default: return unconfirmed(run);
     }
   }
 
@@ -182,7 +190,8 @@ function openCodexLauncher(options, {
       threadId: run.threadId, sortDirection: 'asc', limit: 8,
       itemsView: run.turnId ? 'notLoaded' : 'summary',
     });
-    if (closed || active.get(run.issue) !== run || !Array.isArray(result?.data)) return;
+    if (closed || active.get(run.issue) !== run || monitors.get(run.id)?.client !== client) return;
+    if (!Array.isArray(result?.data)) return unconfirmed(run);
     const turn = result.data.slice(0, 8).find((entry) =>
       run.turnId ? entry?.id === run.turnId : entry?.items?.some?.((item) =>
         item?.type === 'userMessage' && item.clientId === run.id));
@@ -190,11 +199,24 @@ function openCodexLauncher(options, {
       run.turnId = turn.id;
       await persistStatus();
     }
-    await applyTurn(run, turn);
+    if (!turn || !run.turnId) return unconfirmed(run);
+    let flags;
+    if (turn.status === 'inProgress') {
+      // Read metadata only. Approval waits and chat text never imply input.
+      try {
+        const { thread } = await client.request('thread/read', { threadId: run.threadId, includeTurns: false });
+        if (thread?.id === run.threadId && thread.status?.type === 'active')
+          flags = thread.status.activeFlags;
+      } catch (error) {
+        if (!(error instanceof AppServerResponseError)) throw error;
+      }
+    }
+    if (!closed && monitors.get(run.id)?.client === client) await applyTurn(run, turn, flags);
   }
 
   function unconfirmed(run) {
     if (run.status === 'unconfirmed') return;
+    run.updatedAt = Date.now();
     run.status = 'unconfirmed';
     run.error = 'pending_confirmation';
     return persistStatus();
@@ -238,7 +260,8 @@ function openCodexLauncher(options, {
   const ready = journal.read().then(async (saved) => {
     for (const run of saved) {
       runs.set(run.id, run);
-      if (run.status !== 'running' && run.status !== 'unconfirmed' && run.status !== 'starting') continue;
+      if (!['running', 'awaiting-input', 'unconfirmed', 'starting'].includes(run.status)) continue;
+      run.updatedAt = Date.now();
       if (!run.dispatched) {
         run.status = 'failed';
         run.error = 'interrupted_launch';
@@ -265,7 +288,10 @@ function openCodexLauncher(options, {
     if (storageFault) return [503, { error: errors.storage_unavailable[1] }];
 
     const { model, reasoningEffort } = getDefaults();
-    const run = { id: randomUUID(), issue: issue.url, status: 'starting' };
+    const startedAt = Date.now();
+    const run = {
+      id: randomUUID(), issue: issue.url, status: 'starting', base: checkout.base, startedAt, updatedAt: startedAt,
+    };
     runs.set(run.id, run);
     active.set(run.issue, run);
     const repo = await lookupIssue(issue).catch(() => null);
@@ -345,10 +371,11 @@ function openCodexLauncher(options, {
       if (!appServerId.test(result?.turn?.id ?? ''))
         throw Error('App Server returned no turn identifier');
       run.turnId = result.turn.id;
+      run.updatedAt = Date.now();
       run.status = 'running';
       delete run.error;
       await persistStatus();
-      await applyTurn(run, result.turn);
+      if (result.turn.status !== 'inProgress') await applyTurn(run, result.turn);
     } catch (error) {
       if (error instanceof AppServerResponseError) {
         if (error.refusedAdmission) return fail(run, 'codex_busy');
@@ -360,15 +387,34 @@ function openCodexLauncher(options, {
     return [202, publicRun(run)];
   }
 
+  function latest(url) {
+    return active.get(url) || [...runs.values()].findLast((run) => run.issue === url);
+  }
+
   return {
     supports: (repository) => checkouts.has(repository),
     async get(id) {
       await ready;
       return publicRun(runs.get(id));
     },
-    async forIssue(url) {
+    async forIssue(url, state) {
       await ready;
-      return publicRun(active.get(url) || [...runs.values()].findLast((run) => run.issue === url));
+      const run = latest(url);
+      if (!run || !state) return publicRun(run);
+      return { ...publicRun(run), ...summarizeRun(run, state.snapshot, state.warning) };
+    },
+    async summaries(snapshot, warning) {
+      await ready;
+      const latestRuns = new Map();
+      for (const run of runs.values()) latestRuns.set(run.issue, run);
+      const summaries = [];
+      for (const card of JSON.parse(snapshot.body).issues) {
+        if (typeof card.path !== 'string') continue;
+        const run = latestRuns.get('https://github.com' + card.path.toLowerCase());
+        if (run && !card.closed && !card.cancelled && checkouts.has(parseIssueUrl(run.issue).repository))
+          summaries.push(summarizeRun(run, snapshot, warning));
+      }
+      return summaries;
     },
     start,
     async cleanup(target, previous) {

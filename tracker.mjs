@@ -582,8 +582,8 @@ function render(snapshot, waveLimit) {
   }
 
   function showStatus(issue) {
-    const { label, reasons } = issue.presentation;
-    const text = [label, ...reasons].join(' · ');
+    const { label, reasons, actions = [] } = issue.presentation;
+    const text = [label, ...reasons, ...actions].join(' · ');
     const status = info.querySelector('.sheet-status');
     if (status.textContent !== text) {
       status.textContent = text;
@@ -671,7 +671,7 @@ function render(snapshot, waveLimit) {
       const launch = element('div', actions, 'launch' + (waiting.length || primary || issue.reviewRequired ? ' full' : ''));
       if (!issue.closed && !issue.cancelled)
         addCodexAction(launch, element, issueLink.href, 'https://github.com' + snapshot.path,
-          (run) => noteRun(issue.path, run), issue.presentation.run);
+          (run, read) => noteRun(issue.path, run, read), issue.presentation.run);
       if (primary) {
         link(actions, (reviewPull(issue) ? 'Review PR' : 'View PR') + ' on GitHub ↗', primary.path);
       } else if (waiting.length) {

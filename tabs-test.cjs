@@ -223,3 +223,47 @@ test('selecting a board with a pending inactive read supersedes its delayed resp
   await expect(page.locator('#filter-needs b')).toHaveText('0');
   await expect(page.locator('#roadmaps [aria-current] .badge')).toHaveText('');
 });
+
+test('one private summary read updates inactive tabs and rejects an older response after a sheet lookup', async (t) => {
+  const { page, origin } = await fixture(t);
+  await page.clock.install();
+  const release = Promise.withResolvers();
+  t.after(() => release.resolve());
+  const reads = [];
+  const run = { id: 'private-fixture', issue: board(20), status: 'awaiting-input' };
+  await page.route('**/snapshot?*', async (route) => {
+    const request = route.request();
+    assert.equal(request.headers()['x-tracker-runs'], '1');
+    const params = new URL(request.url()).searchParams;
+    const n = Number(params.get('roadmap').split('/').at(-1));
+    reads.push(n);
+    const data = snapshot(n);
+    data.runs = [{ ...run }];
+    if (n === 2) await release.promise;
+    return route.fulfill({ json: data });
+  });
+  await page.route('**/codex-runs?*', (route) => route.fulfill({ json: { available: true, run } }));
+  await page.goto(origin);
+  const links = page.locator('#roadmaps a');
+  const card = page.locator('[data-issue="20"]');
+  const sheet = page.locator('.sheet-status');
+  await expect(card).toContainText('Input requested');
+  await card.click();
+  await expect(sheet).toContainText('Reply in Desktop');
+  await expect(page.getByRole('button', { name: 'Start with Codex' })).toBeDisabled();
+  await page.clock.fastForward(5000);
+  await expect.poll(() => reads).toEqual([1, 2]);
+  run.status = 'running';
+  await page.getByRole('button', { name: 'Check run' }).click();
+  await expect(card).toContainText('Active');
+  release.resolve();
+  await expect(links.nth(1).locator('.badge')).toHaveText('');
+  run.status = 'failed';
+  await page.clock.fastForward(5000);
+  await expect(links.nth(2).locator('.badge')).toHaveText('1');
+  await expect(links.nth(1).locator('.badge')).toHaveText('1');
+  await expect(sheet).toContainText('Inspect the run in Desktop');
+  await expect(card).toContainText('Run failed');
+  assert.deepEqual(reads, [1, 2, 3]);
+  assert.doesNotMatch(await page.evaluate(() => JSON.stringify([localStorage, sessionStorage])), /private-fixture/);
+});

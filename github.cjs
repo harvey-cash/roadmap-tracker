@@ -8,8 +8,8 @@ const batchSize = 16;
 const repositoryFields = 'nameWithOwner visibility';
 const fields = 'id number title state stateReason repository{' + repositoryFields + '}';
 const pullFields =
-  'number state isDraft headRefOid baseRefName repository{' + repositoryFields + '} baseRepository{' + repositoryFields +
-  '} mergeCommit{oid} commits(last:1){nodes{commit{statusCheckRollup{state}}}}';
+  'number state isDraft headRefOid headRefName headRepository{nameWithOwner} baseRefName repository{' + repositoryFields + '} baseRepository{' + repositoryFields +
+  '} mergeCommit{oid} commits(last:1){nodes{commit{oid statusCheckRollup{state}}}}';
 const releaseReaders = new WeakMap();
 const selection = {
   blockedBy: fields,
@@ -69,13 +69,15 @@ function done(issue) {
 }
 
 function pullView(pull) {
+  const commit = pull.commits?.nodes[0]?.commit;
   return {
     number: pull.number,
     path: '/' + pull.repository.nameWithOwner + '/pull/' + pull.number,
     head: pull.headRefOid,
     base: pull.baseRefName,
     stage: pull.isDraft ? 'Draft' : 'In review',
-    ci: pull.commits?.nodes[0]?.commit.statusCheckRollup?.state ?? 'No checks',
+    ci: !pull.headRefOid || commit?.oid !== pull.headRefOid
+      ? 'UNKNOWN' : commit?.statusCheckRollup?.state ?? 'No checks',
   };
 }
 
@@ -142,7 +144,7 @@ async function listRepositoryIssues(repo, cursor, graphql = request) {
   return repository;
 }
 
-async function read(roadmap, graphql = request, canShare) {
+async function read(roadmap, graphql = request, canShare, runPulls) {
   const { number, path, repository } = roadmap;
   const signal = AbortSignal.timeout(40000);
   let requests = 0;
@@ -231,6 +233,11 @@ async function read(roadmap, graphql = request, canShare) {
     const pulls = canShare
       ? connections.closedByPullRequestsReferences.nodes.filter((pull) => canShare(pull.repository))
       : connections.closedByPullRequestsReferences.nodes;
+    // Keep branch and fork identity out of the serialized board.
+    if (runPulls && node.state === 'OPEN' && pulls.length === connections.closedByPullRequestsReferences.nodes.length &&
+        pulls.every((pull) => pull.headRefName && pull.baseRefName && ['OPEN', 'CLOSED', 'MERGED'].includes(pull.state)))
+      runPulls.set('https://github.com' + issue.path.toLowerCase(),
+        pulls.filter((pull) => pull.headRefName?.startsWith('codex/issue-')));
     if (pulls.length) releasePulls.set(issue.id, pulls);
     return {
       ...issue,

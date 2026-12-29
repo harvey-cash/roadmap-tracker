@@ -1,5 +1,7 @@
+import { beginRunRead } from './attention.mjs';
+
 const pendingStarts = new Map();
-const activeStatuses = new Set(['starting', 'running', 'unconfirmed']);
+const activeStatuses = new Set(['starting', 'running', 'awaiting-input', 'unconfirmed']);
 
 async function requestRun(endpoint, method, body) {
   const headers = {};
@@ -59,9 +61,9 @@ export function addCodexAction(details, element, issue, roadmap, reportRun, prev
     status.hidden = !text;
   }
 
-  function presentRun(run) {
+  function presentRun(run, read) {
     previousStatus = run?.status;
-    reportRun(run);
+    reportRun(run, read);
     const active = activeStatuses.has(run?.status);
     start.disabled = confirm.disabled = active;
     inspectRun.hidden = !active;
@@ -73,12 +75,15 @@ export function addCodexAction(details, element, issue, roadmap, reportRun, prev
     const text = {
       starting: 'Codex is starting…',
       running: run?.id === startedId ? 'Codex started' : 'Codex is already running',
+      'awaiting-input': 'Codex is waiting for input',
       completed: 'Codex turn finished · Check the chat for the outcome',
       interrupted: 'Codex turn interrupted',
       unconfirmed: run?.error || 'Codex turn status is unconfirmed.',
       failed: run?.error || 'Codex run failed.',
     }[run?.status];
-    show(text, run);
+    const limitation = run?.status === 'running' && run.inputSupported === false
+      ? ' · Input detection unavailable. Check Desktop.' : '';
+    show(run?.stale ? 'Run status stale · Refresh the board' : (text ?? '') + limitation, run);
     if (moveFocus) {
       status.tabIndex = -1;
       status.focus({ preventScroll: true });
@@ -101,6 +106,7 @@ export function addCodexAction(details, element, issue, roadmap, reportRun, prev
       else previousStatus = result.data.status;
       if (!section.isConnected || attempt !== revision) return;
     }
+    const read = beginRunRead();
     const { status: code, data } = await requestRun(lookup, 'GET');
     if (!section.isConnected || attempt !== revision) return;
     if (code === 200) {
@@ -109,20 +115,20 @@ export function addCodexAction(details, element, issue, roadmap, reportRun, prev
       const active = activeStatuses.has(run?.status);
       if (data.available && failure && !active && (!failure.id || failure.id !== run?.id)) {
         start.disabled = confirm.disabled = false;
-        reportRun(failure);
+        reportRun(failure, read);
         show(failure.error || 'Could not start Codex.', failure);
       } else {
-        presentRun(run);
+        presentRun(run, read);
         if (requested && data.available && !run) show('No Codex run for this issue.');
       }
     } else if ((code >= 500 || code === 408 || code === 429) && activeStatuses.has(previousStatus)) {
       // An unavailable lookup cannot confirm a finish. Allow only a retry,
       // without reusing run identifiers or chat details from the last lookup.
       section.hidden = false;
-      presentRun({ status: 'unconfirmed' });
+      presentRun({ status: 'unconfirmed' }, read);
     } else {
       section.hidden = true;
-      presentRun(null);
+      presentRun(null, read);
     }
   }
 
@@ -144,6 +150,7 @@ export function addCodexAction(details, element, issue, roadmap, reportRun, prev
     const attempt = ++revision;
     confirm.disabled = check.disabled = cancel.disabled = true;
     show('Codex is starting…');
+    const read = beginRunRead();
     const waiting = requestRun(endpoint, 'POST', JSON.stringify({ issue }));
     pendingStarts.set(issueKey, waiting);
     const { status: code, data } = await waiting;
@@ -152,11 +159,11 @@ export function addCodexAction(details, element, issue, roadmap, reportRun, prev
     confirm.disabled = check.disabled = cancel.disabled = false;
     if (code === 200 || code === 202) {
       if (code === 202) startedId = data.id;
-      presentRun(data);
+      presentRun(data, read);
       form.hidden = true;
       start.hidden = false;
     } else {
-      if (data.id) reportRun(data);
+      if (data.id) reportRun(data, read);
       show(data.error || 'Could not start Codex.', data);
     }
   });

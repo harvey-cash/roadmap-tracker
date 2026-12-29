@@ -28,7 +28,8 @@ const pull = (state, isDraft = false) => ({
   state,
   isDraft,
   repository: repo,
-  commits: { nodes: [{ commit: { statusCheckRollup: { state: 'SUCCESS' } } }] },
+  headRefOid: 'a'.repeat(40),
+  commits: { nodes: [{ commit: { oid: 'a'.repeat(40), statusCheckRollup: { state: 'SUCCESS' } } }] },
 });
 const rawIssue = (number) => ({ ...issue(number), state: 'OPEN', repository: repo });
 const page = (nodes, totalCount = nodes.length, endCursor = null) => ({
@@ -193,7 +194,10 @@ test('Codex starts require authorized issue identity and converge on one active 
     starting = await duplicate.json();
     assert.equal(starting.status, 'starting');
     assert.deepEqual(await (await boardStatus(issue, anonymous)).json(), { available: false });
-    assert.deepEqual(await (await boardStatus(issue)).json(), { available: true, authMode: 'tailscale', run: starting });
+    const detail = await (await boardStatus(issue)).json();
+    assert.partialDeepStrictEqual(detail, { available: true, authMode: 'tailscale', run: starting });
+    assert.equal(detail.run.outcome, 'starting');
+    assert.ok(detail.run.startedAt <= detail.run.updatedAt);
   } finally {
     unblock.resolve();
   }
@@ -230,8 +234,24 @@ test('Codex starts require authorized issue identity and converge on one active 
   assert.equal(app.turns[0].thread.name, running.chatTitle);
   app.finish(0);
   await waitForRun(async () => (await status(running.id)).json(), 'completed');
-  assert.deepEqual(await (await boardStatus(issue)).json(),
+  assert.partialDeepStrictEqual(await (await boardStatus(issue)).json(),
     { available: true, authMode: 'tailscale', run: { ...running, status: 'completed' } });
+
+  const snapshotPath = '/snapshot' + query(285);
+  const optIn = { ...headers, 'X-Tracker-Runs': '1' };
+  const board = async (headers, suffix = '') =>
+    (await codexRequest(snapshotPath + suffix, { via: { socketPath }, headers })).json();
+  const publicBoard = await board(headers);
+  for (const data of [publicBoard, await board({ ...anonymous, 'X-Tracker-Runs': '1' }),
+    await board({ ...optIn, 'Sec-Fetch-Site': 'same-site' }),
+    await (await fetch(origin + snapshotPath, { headers: optIn })).json()]) {
+    assert.ok(!Object.hasOwn(data, 'runs'));
+    assert.ok(!JSON.stringify(data).includes(running.id));
+  }
+  const privateBoard = await board(optIn, '&background=1&version=' + publicBoard.version);
+  assert.equal(privateBoard.roadmap, undefined);
+  assert.deepEqual(privateBoard.runs.map((run) => [run.id, run.status]), [[running.id, 'completed']]);
+  assert.doesNotMatch(JSON.stringify(privateBoard.runs), /thread|chat|branch|worktree|operator|prompt|token/i);
 
   const issueUrl = (number) => issue.replace(/11$/, String(number));
   assert.equal((await submit(issueUrl(12))).status, 404);
@@ -248,6 +268,8 @@ test('Codex starts require authorized issue identity and converge on one active 
   assert.equal(retry.status, 202);
   const restarted = await retry.json();
   assert.notEqual(restarted.id, failedId);
+  assert.deepEqual((await board(optIn)).runs.filter((run) => run.issue === issue).map((run) => run.id),
+    [restarted.id]);
   assert.equal((await (await submit(issue)).json()).id, restarted.id);
   assert.equal(app.turns.length, 2);
   app.finish(1, 'failed');
@@ -2262,4 +2284,90 @@ test('reopening a merged issue restores approval holds and downstream blocking u
   board.issues[1] = merged(true);
   assert.equal(presentation().label, 'Done');
   assert.deepEqual(counts(board), { needs: 0, ready: 1, active: 0 });
+});
+
+test('Codex observes explicit user input, resumes, and recovers a paused turn without replay', async (t) => {
+  const dir = await fs.mkdtemp(join(await fs.realpath(tmpdir()), 'tracker-input-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const app = await appServerFixture(t, dir);
+  const first = makeTestLauncher(t, dir, app, 10);
+  const [, run] = await first.start(selected(11), () => true);
+  const state = { snapshot: { observed: Date.now() } };
+  const detail = () => first.forIssue(run.issue, state);
+  await waitForRun(async () => (await detail()).inputSupported === false && { status: 'unsupported' }, 'unsupported');
+  assert.equal((await detail()).status, 'running');
+  const { thread } = app.turns[0];
+  thread.status = { type: 'active', activeFlags: ['waitingOnUserInput'] };
+  const paused = await waitForRun(detail, 'awaiting-input');
+  assert.equal(paused.inputSupported, true);
+  assert.equal((await first.start(selected(11), () => true))[1].id, run.id);
+  assert.doesNotMatch(JSON.stringify(paused), /private question/);
+  assert.ok(app.requests.filter((r) => r.method === 'thread/read').every((r) => r.params.includeTurns === false));
+  const journal = join(dir, 'codex-runs.json');
+  await waitForRun(async () => JSON.parse(await fs.readFile(journal, 'utf8'))[0], 'awaiting-input');
+  assert.doesNotMatch(await fs.readFile(journal, 'utf8'), /private question/);
+  first.close();
+  const restarted = makeTestLauncher(t, dir, app, 10);
+  const readRun = () => restarted.get(run.id);
+  await waitForRun(readRun, 'awaiting-input');
+  thread.status.activeFlags = ['waitingOnApproval'];
+  await waitForRun(readRun, 'running');
+  thread.status.activeFlags = ['waitingOnUserInput'];
+  await waitForRun(readRun, 'awaiting-input');
+  app.finish(0, 'failed');
+  await waitForRun(readRun, 'failed');
+  assert.equal(app.turns.length, 1);
+});
+
+test('Codex outcomes require fresh closing-link evidence and track the exact PR revision', async () => {
+  const { summarizeRun } = require('./codex-outcomes.cjs');
+  const { attention } = await import('./attention.mjs');
+  const run = {
+    id: 'run', issue: roadmapUrl(11), branch: 'codex/issue-11-run', base: 'main',
+    startedAt: 1000, updatedAt: 2000, status: 'completed',
+  };
+  const observed = 92000;
+  const summarize = (pulls, at = observed, warning, now = observed) =>
+    summarizeRun(run, { observed: at, pulls: new Map([[run.issue, pulls]]) }, warning, now);
+  assert.equal(summarize([], observed - 1).outcome, 'reconciling');
+  assert.equal(summarize([], observed, 'offline').stale, true);
+  assert.equal(summarize([], observed, '', observed + 120000).stale, true);
+  assert.equal(summarize(undefined).outcome, 'unknown');
+  assert.equal(summarizeRun({ ...run, updatedAt: undefined }, { observed }, '', observed).stale, true);
+  assert.equal(summarize([]).outcome, 'no-pr');
+  const pr = { ...pull('OPEN'), headRefName: run.branch, baseRefName: run.base, headRepository: repo };
+  const old = { ...pr, number: 5, headRefName: 'codex/issue-11-old', commits: null };
+  const task = { ...issue(11), waiting: [], open: status(rawIssue(11), [], [old]).open };
+  assert.deepEqual(attention(task, summarize([old])).reasons, ['Finished without a PR']);
+  assert.equal(summarize([pr], 1999).outcome, 'reconciling');
+  assert.equal(summarize([{ ...pr, state: 'CLOSED' }]).outcome, 'closed-pr');
+  assert.equal(summarize([pr, { ...pr, number: 6 }]).outcome, 'unknown');
+  for (const patch of [{ headRepository: null }, { headRepository: { nameWithOwner: 'fork/demo' } },
+    { repository: { nameWithOwner: 'example/other' } }, { baseRefName: 'other' }, { headRefOid: 'new' }])
+    assert.equal(summarize([{ ...pr, ...patch }]).outcome, 'unknown');
+  for (const headRefOid of [undefined, 'new'])
+    assert.equal(status(rawIssue(11), [], [{ ...pr, headRefOid }]).open[0].ci, 'UNKNOWN');
+
+  const pulls = new Map();
+  const board = await read(selected(285), async (query) => {
+    if (query.includes('subIssues')) return {
+      repository: { ...repo, issue: { title: 'Fixture', subIssues: page([{ id: '11' }]) } },
+    };
+    assert.match(query, /headRefName headRepository/);
+    return { nodes: [{ ...rawIssue(11), blockedBy: page([]), labels: page([]),
+      closedByPullRequestsReferences: page([old, pr]) }] };
+  }, undefined, pulls);
+  assert.ok(!JSON.stringify(board).includes(run.branch));
+  const linked = summarizeRun(run, { observed, pulls }, '', observed);
+  assert.equal(linked.pullPath, '/example/demo/pull/4');
+  assert.equal(linked.head, pr.headRefOid);
+  const card = board.issues[0];
+  const matched = card.open.find((item) => item.number === 4);
+  for (const [ci, reasons] of [['PENDING', []], ['FAILURE', ['Checks failed']], ['SUCCESS', ['Checks passed']]]) {
+    matched.ci = ci;
+    assert.deepEqual(attention(card, linked).reasons, reasons);
+  }
+  matched.ci = 'FAILURE';
+  card.closed = true;
+  assert.equal(attention(card, linked).needs, false);
 });

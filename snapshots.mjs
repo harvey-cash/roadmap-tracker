@@ -1,4 +1,4 @@
-import { counts } from './attention.mjs';
+import { beginRunRead, counts, noteRuns } from './attention.mjs';
 import { maxIssuesPerWave } from './settings.mjs';
 
 const minute = 60000;
@@ -43,6 +43,7 @@ export function snapshots(show, badge) {
     const controller = new AbortController();
     pending.set(url, controller);
     const revision = settingsRevision;
+    const runRead = beginRunRead();
     const previous = cache.get(url);
     const query = new URLSearchParams({ roadmap: url });
     if (previous?.version) query.set('version', previous.version);
@@ -50,7 +51,7 @@ export function snapshots(show, badge) {
     let data;
     try {
       const response = await fetch('/snapshot?' + query, {
-        headers: force ? { 'X-Tracker-Refresh': '1' } : undefined,
+        headers: { 'X-Tracker-Runs': '1', ...(force ? { 'X-Tracker-Refresh': '1' } : {}) },
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(background ? 10000 : 45000)]),
       });
       if ([401, 403].includes(response.status)) data = { warning: 'Access denied · Check permissions in Settings' };
@@ -63,17 +64,19 @@ export function snapshots(show, badge) {
     }
     if (controller.signal.aborted) return;
     pending.delete(url);
+    const { runs, ...board } = data;
     const entry = {
       ...previous,
       warning: '',
       refreshing: false,
       waveLimit: previous?.waveLimit ?? maxIssuesPerWave.initial,
-      ...data,
+      ...board,
       next: Date.now() + (data.refreshing ? 2000 : minute),
     };
     if (!background && revision !== settingsRevision) entry.waveLimit = activeLimit;
     // Give an in-progress read one quick follow-up, then rejoin the queue.
     if (background && entry.refreshing && !previous?.refreshing) followUp = url;
+    if (entry.roadmap) noteRuns(entry.roadmap, runs, runRead);
     store(url, entry);
     if (!background) timer = setTimeout(refresh, data.refreshing ? 2000 : minute);
   }

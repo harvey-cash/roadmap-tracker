@@ -49,6 +49,11 @@ async function appServerFixture(t, dir, { threadStarted, turnStarted } = {}) {
           accept();
           return reply({ turn });
         }
+        case 'thread/read': {
+          const thread = threads.get(params.threadId);
+          if (!thread?.status) return reject(-32601);
+          return reply({ thread: { id: thread.id, preview: 'private question?', status: thread.status } });
+        }
         case 'thread/turns/list': {
           const thread = threads.get(params.threadId);
           if (!thread) return reject();

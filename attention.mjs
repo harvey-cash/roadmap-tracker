@@ -1,31 +1,53 @@
 import { schedule } from './waves.mjs';
 
-// Only retain the status from an authorized lookup. Never persist run details
-// or infer a PR association from the timing of a turn.
+// A sheet lookup and several tabs can overlap. Order by request start,
+// and don't regress a run to an older GitHub observation from another tab.
 const recentRuns = new Map();
+let revision = 0;
 
-export function noteRun(path, run) {
+export function beginRunRead() {
+  return { order: ++revision, at: Date.now() };
+}
+
+function remember(path, run, read) {
   const key = path.toLowerCase();
   const previous = recentRuns.get(key);
+  if (previous?.read.order > read.order) return false;
+  if (run?.id && previous?.id === run.id && previous.updatedAt === run.updatedAt &&
+      previous.observed > run.observed) return false;
   clearTimeout(previous?.timer);
-  const status = run?.status;
-  if (status) {
-    const timer = setTimeout(() => noteRun(path, null), 120000);
-    recentRuns.set(key, { status, timer });
-  } else {
-    recentRuns.delete(key);
+  const remaining = (run?.freshFor ?? 120000) - (Date.now() - read.at);
+  const { id, status, updatedAt, observed, stale, outcome, pullPath, head } = remaining > 0 && run ? run : {};
+  // Retain a short-lived empty marker on removal to reject late responses.
+  const timer = setTimeout(() => {
+    if (!status) return recentRuns.delete(key);
+    remember(key, null, read);
+    window.dispatchEvent(new Event('attentionchange'));
+  }, status ? remaining : 65000);
+  recentRuns.set(key, { id, status, updatedAt, observed, stale, outcome, pullPath, head, read, timer });
+  return previous?.id !== id || previous?.status !== status || previous?.stale !== stale ||
+    previous?.outcome !== outcome || previous?.pullPath !== pullPath || previous?.head !== head;
+}
+
+export function noteRun(path, run, read) {
+  if (remember(path, run, read)) window.dispatchEvent(new Event('attentionchange'));
+}
+
+export function noteRuns(roadmap, runs, read) {
+  const summaries = new Map(runs?.map((run) => [run.issue, run]));
+  let changed = false;
+  for (const issue of roadmap.issues) {
+    const path = issue.path.toLowerCase();
+    const run = summaries.get('https://github.com' + path);
+    if ((run || recentRuns.has(path)) && remember(path, run, read)) changed = true;
   }
-  if (previous?.status === status) return false;
-  window.dispatchEvent(new Event('attentionchange'));
-  return true;
+  if (changed) window.dispatchEvent(new Event('attentionchange'));
 }
 
 export function reviewPull(issue) {
   return issue.open.find((pr) => pr.stage === 'In review' && pr.ci === 'SUCCESS');
 }
 
-// The optional evidence argument also lets a future authorized #60 adapter
-// supply confirmed outcomes. A completed turn alone says nothing about PRs.
 export function attention(issue, evidence = recentRuns.get(issue.path?.toLowerCase())) {
   const reasons = [];
   const idle = { needs: false, ready: false, active: false, reasons };
@@ -34,20 +56,29 @@ export function attention(issue, evidence = recentRuns.get(issue.path?.toLowerCa
 
   const run = evidence?.stale ? undefined : evidence?.status;
   const running = run === 'starting' || run === 'running';
+  const linked = run === 'completed' && issue.open.find((pr) =>
+    pr.path === evidence.pullPath && pr.head && pr.head === evidence.head);
   if (issue.reviewRequired && !issue.waiting.length) reasons.push('Human review');
   if (run === 'awaiting-input') reasons.push('Input requested');
   if (run === 'failed') reasons.push('Run failed');
   if (run === 'completed') {
-    if (evidence.outcome === 'no-pr' && !issue.open.length) reasons.push('Finished without a PR');
-    if (issue.open.some((pr) => pr.path === evidence.pullPath && pr.head && pr.head === evidence.head &&
-      ['FAILURE', 'ERROR'].includes(pr.ci))) reasons.push('Checks failed');
+    if (evidence.outcome === 'no-pr') reasons.push('Finished without a PR');
+    if (linked && ['FAILURE', 'ERROR'].includes(linked.ci)) reasons.push('Checks failed');
   }
-  if (reviewPull(issue)) reasons.push('Checks passed');
+  const review = reviewPull(issue);
+  if (review) reasons.push('Checks passed');
   const needs = reasons.length > 0;
   if (issue.reviewRequired && issue.waiting.length) reasons.push('Human review');
-  if (needs) return { ...idle, run, label: 'Needs you', needs };
+  if (needs) {
+    const actions = [];
+    if (run === 'awaiting-input') actions.push('Reply in Desktop');
+    if (run === 'failed' || reasons.includes('Finished without a PR')) actions.push('Inspect the run in Desktop');
+    if (reasons.includes('Checks failed')) actions.push('Inspect checks on PR #' + linked.number);
+    if (review) actions.push('Review PR #' + review.number + ' for merge');
+    return { ...idle, run, label: 'Needs you', needs, actions };
+  }
 
-  const pull = issue.open[0];
+  const pull = linked || issue.open[0];
   if (pull) {
     let label = 'Checks unknown';
     if (pull.stage === 'Draft') label = 'Draft';
@@ -56,6 +87,11 @@ export function attention(issue, evidence = recentRuns.get(issue.path?.toLowerCa
     else if (pull.ci === 'No checks') label = 'No checks';
     return { ...idle, run, label, active: true };
   }
+  if (evidence?.stale) return { ...idle, label: 'Run status stale' };
+  if (run === 'completed' && evidence.outcome === 'reconciling')
+    return { ...idle, run, label: 'Checking for PR', active: true };
+  if (run === 'completed' && evidence.outcome === 'unknown')
+    return { ...idle, run, label: 'PR unconfirmed' };
   if (run === 'unconfirmed') return { ...idle, run, label: 'Run unconfirmed' };
   if (running || issue.status === 'doing') return { ...idle, run, label: 'Active', active: true };
   // A merged PR can leave a reopened issue with a live approval hold.

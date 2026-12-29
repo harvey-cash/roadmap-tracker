@@ -49,12 +49,11 @@ with passing checks needs review even if another linked PR is pending.
 Merge permission and eligibility are checked separately. An ellipsis on a
 tab means the count is unavailable and a question mark marks saved data.
 
-Opening a card can supply a recent authorized Codex status. The browser
-uses that status in memory for up to two minutes after the last lookup.
-A failed run needs attention. A completed turn alone cannot confirm that
-the agent finished without a PR or that a particular CI failure belongs
-to the run. Those outcomes and explicit requests for input need the
-additional evidence tracked in [#60](https://github.com/harvey-cash/roadmap-tracker/issues/60).
+Authorized Codex operators also see requests for input, failed runs,
+completed runs without a linked PR and failing checks on a completed run's PR.
+Open the issue sheet for the next action. Pending checks stay active. A draft
+or unknown checks alone do not request review. A newer launch replaces the
+previous run for that issue, and closing the issue clears its alerts.
 
 Open **Settings** to set the tracker-wide maximum issues per wave or override
 it for the current roadmap. The default is 5 and either value can be set to a
@@ -440,6 +439,42 @@ the issue reserved without replaying the turn. Inspect the named chat in
 Desktop if confirmation stays unavailable. Keep the cache with the tracker
 across restarts. Worktrees under `TRACKER_CACHE/codex-worktrees/` and their
 branches are retained for inspection and cleanup after work ends.
+
+### How Codex outcomes reach the board
+
+The existing launcher configuration enables summaries. The browser asks for
+them with `X-Tracker-Runs: 1` on the normal snapshot reads, including the
+rotating background read for inactive tabs. Only the authorized Serve path
+returns them. An unchanged snapshot version still returns updated summaries.
+The tracker selects the latest run for each open issue from its 32-record
+journal. Summary metadata contains the issue URL, run ID, start and last
+transition times, lifecycle, outcome, freshness, input support when known
+and any confirmed PR path and head. Chat content, credentials, branch names
+and checkout paths stay out of these summaries. The browser retains evidence
+only in memory for up to two minutes. Failed refreshes, offline snapshots
+and legacy records without transition times cannot confirm run outcomes.
+
+During an in-progress first turn, the launcher checks App Server metadata
+with `thread/read` and `includeTurns: false` on its existing reconciliation
+cycle (normally five seconds). The v2 schema in Codex CLI 0.177.4 exposes
+`waitingOnUserInput` in an active thread's `status.activeFlags`. Only this
+flag requests a reply. Approval waits, silence and chat text do not. Resume
+or completion clears the request. If metadata or flags are unavailable,
+check Desktop directly. Use an App Server that reports the flag to enable
+detection. The tracker does not answer questions or follow subsequent turns.
+
+GitHub reconciliation uses the normal roughly minute-long refresh cycle
+and the existing one-foreground, one-background request limits. There are
+no extra GitHub probes per run. Allow **90 seconds after completion** for
+closing links to appear. Only a successful read begun after that grace
+period can confirm no matching PR. A later link clears that alert. A match
+requires a PR linked to the issue, the run's unique branch, the configured
+base at launch, and the same head and target repository. An unlinked PR
+is invisible to this check. Closed matches count as having produced a PR.
+Multiple open matches, incomplete link data or an inconsistent revision
+leave the result unconfirmed. Checks follow the current PR head only when
+the returned commit matches it. Green reviewable PRs still need human
+review and merge regardless of which run produced them.
 
 ### Set the Codex model and reasoning effort
 
