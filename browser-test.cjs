@@ -1729,6 +1729,92 @@ test('authorized run evidence updates the card, filter and tab together and expi
   assert.doesNotMatch(await page.evaluate(() => JSON.stringify([localStorage, sessionStorage])), /fixture-run/);
 });
 
+test('issue descriptions preview, expand, scroll and refresh on desktop and mobile', async (t) => {
+  const dir = await fs.mkdtemp(join(tmpdir(), 'roadmap-description-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const long = [
+    '## Plan', '**Read** the [guide](https://example.org/guide).', '- First', '- Second',
+    '<img src=x onerror=alert(1)>', '![image](https://example.org/image)',
+    '[unsafe](javascript:alert(1)) [local](/settings) [data](data:text/html,test)',
+    '```', 'code'.repeat(400), '```', 'Details\n'.repeat(80), 'Last line',
+  ].join('\n');
+  const issues = [
+    makeIssue(1, [], { body: long }),
+    makeIssue(2, [], { body: 'A *short* note.' }),
+    makeIssue(3, [], { body: '  ' }),
+    makeIssue(4),
+    ...Array.from({ length: 28 }, (_, i) => makeIssue(i + 5)),
+  ];
+  const server = service({
+    roadmaps: ['https://github.com/example/demo/issues/285'],
+    cacheDir: dir,
+    read: async ({ number, path }) => ({ number, path, title: 'Roadmap', issues, external: [] }),
+  });
+  await new Promise((resolve) => server.listen(0, 'localhost', resolve));
+  t.after(() => closeTestServer(server));
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  for (const width of [1280, 320]) {
+    const page = await browser.newPage({ viewport: { width, height: 720 }, hasTouch: width === 320 });
+    page.setDefaultTimeout(5000);
+    await page.goto('http://localhost:' + server.address().port);
+    const sheet = page.locator('#info');
+    const description = sheet.locator('.description');
+    const more = sheet.locator('.more-description');
+    const toggle = page.locator('#detail-toggle');
+    const card = (id) => page.locator('[data-issue="' + id + '"]');
+    const activate = (target) => width === 320 ? target.tap() : target.click();
+    const scrollTop = () => sheet.evaluate((node) => node.scrollTop);
+    const boardY = () => page.evaluate(() => scrollY);
+    await activate(card(1));
+    await expect(more).toBeVisible();
+    await expect(description.locator('strong')).toHaveText('Read');
+    await expect(description.getByRole('link', { name: 'guide' })).toBeVisible();
+    await expect(sheet.locator('.sheet-actions > a')).toBeInViewport();
+    assert.ok((await description.boundingBox()).height <= 60);
+    const position = await boardY();
+    await activate(toggle);
+    await expect(more).toBeHidden();
+    await expect(description.locator('li')).toHaveCount(2);
+    await expect(description.locator('pre code')).toHaveText('code'.repeat(400));
+    await expect(description.locator('img, script')).toHaveCount(0);
+    await expect(description).toContainText('<img src=x onerror=alert(1)>');
+    const guide = description.getByRole('link', { name: 'guide' });
+    await expect(guide).toHaveAttribute('href', 'https://example.org/guide');
+    await expect(guide).toHaveAttribute('rel', 'noopener noreferrer');
+    await expect(description.locator('a:not([href^="https://example.org/"])')).toHaveCount(0);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+    assert.equal(await sheet.evaluate((node) => node.scrollWidth - node.clientWidth), 0);
+    await sheet.evaluate((node) => { node.onscrollend = () => { node.dataset.scrolled = 'yes'; }; });
+    await page.keyboard.press('PageDown');
+    await expect(sheet).toHaveAttribute('data-scrolled', 'yes');
+    assert.ok(await scrollTop() > 0);
+    await page.keyboard.press('End');
+    await expect(sheet.locator('.sheet-actions > a')).toBeInViewport();
+    assert.equal(await boardY(), position);
+    await activate(toggle);
+    await expect(more).toBeVisible();
+    await expect(card(1)).toHaveAttribute('aria-expanded', 'true');
+    assert.equal(await scrollTop(), 0);
+    assert.equal(await boardY(), position);
+    await activate(toggle);
+    await page.keyboard.press('End');
+    await expect(sheet.locator('.sheet-actions > a')).toBeInViewport();
+    await card(2).press('Enter');
+    await expect(description.locator('em')).toHaveText('short');
+    await expect(more).toBeHidden();
+    assert.equal(await scrollTop(), 0);
+    issues[1].body = 'A *short* update for ' + width;
+    await page.locator('#refresh').click();
+    await expect(description).toHaveText('A short update for ' + width);
+    await card(3).press('Enter');
+    await expect(description).toHaveText('No description provided');
+    await card(4).press('Enter');
+    await expect(description).toHaveText('Description unavailable');
+    await page.close();
+  }
+});
+
 test('dense boards wrap, preserve paths and navigate history behind the issue sheet', async (t) => {
   const dir = await fs.mkdtemp(join(tmpdir(), 'roadmap-dense-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));

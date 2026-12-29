@@ -38,8 +38,10 @@ your changes.
 Completed waves start collapsed. Expand the completed history to browse past
 waves. Hover, focus or select a card to trace connections across rows.
 Select a card with a click, Enter or Space. The sheet leaves the board
-scrollable. Expand it to inspect releases, checks and linked PRs. Press
-Escape to return to the card.
+scrollable and previews the first three lines of the issue description.
+Expand it to read the full description, follow HTTP and HTTPS links and
+inspect releases, checks and linked PRs. Use Page Down and Page Up with
+focus in the sheet to scroll it. Press Escape to return to the card.
 
 Select **Needs you**, **Ready** or **Active** to show only matching issues.
 Select the same count again to clear the filter. Following a dependency to
@@ -86,6 +88,11 @@ fails, select **Refresh** to try again. The server coalesces duplicate refreshes
 and allows two concurrent GitHub reads. Each read has a 40-second deadline and
 a limit of 200 children, 2,000 dependency edges and 50 GitHub calls. It retains
 the last complete snapshot when GitHub is unavailable.
+
+Snapshots store visible child issue descriptions in `body`. These have a
+separate 16 MiB budget per board. The sheet flags descriptions missing from
+older snapshots or too large for the remaining space. Open the issue on GitHub
+to read them.
 
 Snapshot data includes `releaseAttributions`, keyed by issue ID. Each entry
 lists its linked pull requests by repository and number. The state is

@@ -1,7 +1,7 @@
 /* global document, location, history, scrollY, scrollTo, innerHeight, window, ResizeObserver, getComputedStyle */
 import { attention, noteRun, reviewPull } from './attention.mjs';
 import { routeDependencies } from './dependencies.mjs';
-import { sheetControls } from './sheet.mjs';
+import { issueDescription, sheetControls } from './sheet.mjs';
 import { isWaveComplete, schedule } from './waves.mjs';
 import { codexReasoningEfforts, maxIssuesPerWave } from './settings.mjs';
 import { addCodexAction } from './codex-card.mjs';
@@ -276,6 +276,7 @@ function render(snapshot, waveLimit) {
   announcement.setAttribute('aria-live', 'polite');
   const info = element('section', plot);
   info.id = 'info';
+  info.tabIndex = 0;
   info.hidden = true;
   info.setAttribute('aria-label', 'Issue details');
   let edges = [];
@@ -608,7 +609,19 @@ function render(snapshot, waveLimit) {
     card?.focus();
   }
 
+  const preview = new ResizeObserver(() => {
+    const description = info.querySelector('.description');
+    if (!description) return;
+    const clipped = !expanded && description.scrollHeight > description.clientHeight;
+    info.querySelector('.more-description').hidden = !clipped;
+    const bottom = description.getBoundingClientRect().bottom;
+    for (const link of description.querySelectorAll('a'))
+      link.inert = clipped && link.getBoundingClientRect().bottom > bottom;
+  });
+  signal.addEventListener('abort', () => preview.disconnect());
+
   function choose(id, userAction = false) {
+    preview.disconnect();
     byId.get(selected)?.btn.setAttribute('aria-expanded', 'false');
     const issue = byId.get(id);
     selected = issue?.id ?? null;
@@ -632,6 +645,8 @@ function render(snapshot, waveLimit) {
       const issueLink = link(heading, name(issue) + ' · ' + issue.title + ' ↗', issue.path);
       issueLink.id = 'detail-link';
       issueLink.title = 'View issue on GitHub';
+      const description = issueDescription(info, element, issue.body);
+      preview.observe(description);
       const facts = element('div', info, 'facts');
       icon(facts, issue.status);
       if (activityLabel(issue)) element('span', facts, '', activityLabel(issue));
