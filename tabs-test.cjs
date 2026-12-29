@@ -355,3 +355,50 @@ test('unchanged board revisions reconcile the open sheet, confirmation and acces
   await page.clock.fastForward(5000);
   assert.equal(reads, 2);
 });
+
+test('older foreground observations retain newer PR evidence without disabling sheet polling', async (t) => {
+  const { page, origin } = await fixture(t, 2);
+  await page.clock.install();
+  const run = { issue: board(20), id: 'shared', status: 'awaiting-input', updatedAt: 1 };
+  let reads = 0;
+  await page.route('**/snapshot?*', (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    const n = Number(params.get('roadmap').split('/').at(-1));
+    const data = snapshot(n);
+    data.runs = [{ ...run, observed: n * 100, freshFor: 15000 }];
+    if (run.status === 'completed') data.runs[0].outcome = n === 2 ? 'no-pr' : 'reconciling';
+    return route.fulfill({ json: data });
+  });
+  await page.route('**/codex-runs?*', (route) => {
+    reads++;
+    const detail = { ...run, observed: 100, chatTitle: 'Shared chat' };
+    if (run.status === 'completed') detail.outcome = 'reconciling';
+    return route.fulfill({ json: { available: true, run: detail } });
+  });
+  await page.goto(origin);
+  const card = page.locator('[data-issue="20"]');
+  const start = page.getByRole('button', { name: 'Start with Codex' });
+  await expect(card).toContainText('Input requested');
+  await page.clock.fastForward(5000);
+  await expect(page.locator('#roadmaps a').nth(1).locator('.badge')).toHaveText('1');
+  await card.click();
+  await expect(page.locator('#info')).toContainText('Shared chat');
+  await expect(start).toBeDisabled();
+  await page.clock.fastForward(3000);
+  await expect.poll(() => reads).toBe(2);
+  await page.clock.fastForward(3000);
+  await expect.poll(() => reads).toBe(3);
+  await page.keyboard.press('Escape');
+  run.status = 'completed';
+  run.updatedAt = 2;
+  await page.clock.fastForward(51000);
+  await expect(card).toContainText('Checking for PR');
+  await page.clock.fastForward(5000);
+  await expect(card).toContainText('Finished without a PR');
+  await card.click();
+  await expect(page.locator('#info')).toContainText('Shared chat');
+  await expect(start).toBeEnabled();
+  await expect(card).toContainText('Finished without a PR');
+  await page.clock.fastForward(15000);
+  await expect(card).toContainText('Ready');
+});

@@ -14,17 +14,23 @@ function remember(path, run, read) {
   const previous = recentRuns.get(key);
   if (previous?.read.order > read.order) return;
   if (run?.id && previous?.id === run.id && previous.updatedAt === run.updatedAt &&
-      previous.observed > run.observed) return;
+      previous.status === run.status && previous.observed > run.observed) {
+    // The lookup is current, but a different board saw GitHub more recently.
+    // Keep that evidence and its original expiry while advancing request order.
+    previous.read = read;
+    return false;
+  }
   clearTimeout(previous?.timer);
   const remaining = (run?.freshFor ?? 120000) - (Date.now() - read.at);
   const { id, status, updatedAt, observed, stale, outcome, pullPath, head } = remaining > 0 && run ? run : {};
   // Retain a short-lived empty marker on removal to reject late responses.
-  const timer = setTimeout(() => {
+  const entry = { id, status, updatedAt, observed, stale, outcome, pullPath, head, read };
+  entry.timer = setTimeout(() => {
     if (!status) return recentRuns.delete(key);
-    remember(key, null, read);
+    remember(key, null, entry.read);
     window.dispatchEvent(new Event('attentionchange'));
   }, status ? remaining : 65000);
-  recentRuns.set(key, { id, status, updatedAt, observed, stale, outcome, pullPath, head, read, timer });
+  recentRuns.set(key, entry);
   return previous?.id !== id || previous?.status !== status || previous?.stale !== stale ||
     previous?.outcome !== outcome || previous?.pullPath !== pullPath || previous?.head !== head;
 }
