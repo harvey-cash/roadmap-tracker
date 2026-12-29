@@ -232,6 +232,8 @@ function render(snapshot, waveLimit) {
     button.onclick = () => {
       filter = filter === type ? null : type;
       applyFilter();
+      // Only an explicit filter change dismisses details for a hidden card.
+      if (byId.get(selected)?.outer.hidden) choose(null, true);
       layout();
       save();
     };
@@ -248,7 +250,7 @@ function render(snapshot, waveLimit) {
     for (const issue of all) issue.outer.hidden = !!filter && !issue.presentation[filter];
     noResults.hidden = !filter || all.some((issue) => !issue.outer.hidden);
     if (byId.get(hovered)?.outer.hidden) hovered = null;
-    if (selected && (!byId.has(selected) || byId.get(selected).outer.hidden)) choose(null, true);
+    if (selected && !byId.has(selected)) choose(null, true);
   }
   if (!all.length) element('p', content, 'notice', 'No sub-issues on GitHub.');
   else if (all.every((issue) => issue.closed)) element('p', content, 'notice', 'All issues closed.');
@@ -604,9 +606,9 @@ function render(snapshot, waveLimit) {
   }, { signal });
 
   function closeSheet() {
-    const card = byId.get(selected)?.btn;
+    const target = boardFocus(selected);
     choose(null, true);
-    card?.focus();
+    target.focus({ preventScroll: !target.dataset.issue });
   }
 
   function boardFocus(id) {
@@ -757,6 +759,8 @@ function render(snapshot, waveLimit) {
   info.scrollTop = detailScroll;
   let restoreFocus = focusedIssue && boardFocus(focusedIssue);
   if (focusedControl) restoreFocus = document.getElementById(focusedControl);
+  else if (beforeFocus?.dataset.mergePull && selected)
+    restoreFocus = info.querySelector('#detail-link');
   else if (focusedRelease)
     restoreFocus = [...content.querySelectorAll('[data-release-focus]')]
       .find((link) => link.dataset.releaseFocus === focusedRelease);

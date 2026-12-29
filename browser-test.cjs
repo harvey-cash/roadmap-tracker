@@ -1283,16 +1283,39 @@ test('merge results respect board selection, filters, scroll and focus across re
     await page.locator('[data-merge-pull]').click();
     await page.locator('#confirm-merge').click();
   };
+  function checksPending(number) {
+    const pending = { ...issues[number - 1].pull, ci: 'PENDING' };
+    issues[number - 1] = makeIssue(number, [], { status: 'pr', open: [pending], pull: pending });
+  }
   await filter.click();
-  await card(10).click();
-  await page.route('**/pull-request-merges', (route) => route.fulfill({
-    status: 502, json: { code: 'merge_outcome_unknown', error: 'Unknown outcome' },
-  }), { times: 1 });
+  await card(7).click();
+  await page.locator('[data-merge-pull]').click();
+  await page.locator('#cancel-merge').click();
+  await expect(page.locator('[data-merge-pull]')).toBeFocused();
+  checksPending(7);
+  await page.locator('#refresh').evaluate((node) => node.click());
+  await expect(card(7)).toBeHidden();
+  await expect(page.locator('#detail-link')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(filter).toBeFocused();
+
+  await card(8).click();
+  await page.route('**/pull-request-merges', (route) => {
+    checksPending(8);
+    return route.fulfill({ status: 502, json: { code: 'merge_outcome_unknown', error: 'Unknown outcome' } });
+  }, { times: 1 });
   await submit();
   await expect(dialog.getByRole('alert')).toHaveText('Unknown outcome');
+  await expect(card(8)).toBeHidden();
   await page.locator('#cancel-merge').click();
-  await expect(card(10)).toHaveAttribute('aria-expanded', 'true');
+  await expect(info).toBeVisible();
+  await expect(info.locator('.pr')).toContainText('Checks running');
+  await expect(page.locator('#detail-link')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(filter).toBeFocused();
+  await expect(filter).toHaveAttribute('aria-pressed', 'true');
 
+  await card(10).click();
   await page.route('**/pull-request-merges', (route) => {
     issues[9] = makeIssue(10, [], { status: 'done', closed: true });
     return route.fulfill({ json: { status: 'merged' } });
@@ -1322,6 +1345,7 @@ test('merge results respect board selection, filters, scroll and focus across re
   issues[8] = makeIssue(9, [], { status: 'done', closed: true });
   await page.locator('#refresh').evaluate((node) => node.click());
   await expect(card(9)).toBeHidden();
+  await expect(info).toBeVisible();
   confirmed.resolve();
   await expect(dialog).toBeHidden();
   await expect(filter).toBeFocused();
