@@ -13,7 +13,7 @@ let roadmap;
 let storageKey;
 const content = document.getElementById('content');
 const sync = document.getElementById('sync');
-const addMergeActions = createMergeActions(update);
+const addMergeActions = createMergeActions(update, requestSettings);
 const labels = {
   todo: 'Not started',
   doing: 'In progress',
@@ -778,7 +778,6 @@ function switchBoard(url, open) {
     snapshot = null;
     content.replaceChildren();
     restoreBoard();
-    document.getElementById('merge-status').hidden = true;
     document.getElementById('empty-tabs').hidden = Boolean(url);
     document.getElementById('roadmap-override-form').hidden = !url;
     freshness.hidden = !url;
@@ -1076,7 +1075,8 @@ const codexSettingsFields = codexSettingsForm.querySelector('fieldset');
 const codexSettingsStatus = document.getElementById('codex-settings-status');
 const codexModel = document.getElementById('codex-model');
 const codexEffort = document.getElementById('codex-reasoning-effort');
-const waveFields = settingsDialog.querySelectorAll('fieldset:not(#codex-settings-form fieldset)');
+const cleanupDefault = document.getElementById('cleanup-default');
+const sharedFields = settingsDialog.querySelectorAll('fieldset:not(#codex-settings-form fieldset)');
 let loadedSettings;
 let loadedCodexSettings;
 let settingsBusy = false;
@@ -1093,7 +1093,7 @@ document.getElementById('wave-range').textContent =
 
 function setSettingsBusy(busy) {
   settingsBusy = busy;
-  for (const field of waveFields) field.disabled = busy || !loadedSettings;
+  for (const field of sharedFields) field.disabled = busy || !loadedSettings;
   codexSettingsFields.disabled = busy || !loadedCodexSettings;
   closeSettings.disabled = busy;
 }
@@ -1156,12 +1156,14 @@ async function saveCodexSettings(defaults) {
 }
 
 function showSettings(data, changedScope) {
+  if (!changedScope || changedScope === 'cleanup' || cleanupDefault.checked === loadedSettings?.cleanupAfterMerge)
+    cleanupDefault.checked = data.cleanupAfterMerge;
   const previous = loadedSettings?.maxIssuesPerWave;
   const { trackerDefault, override, effective } = data.maxIssuesPerWave;
   const overrideValue = override === null ? '' : String(override);
-  if (changedScope !== 'roadmap' || defaultLimit.value === String(previous?.trackerDefault))
+  if (!changedScope || changedScope === 'tracker' || defaultLimit.value === String(previous?.trackerDefault))
     defaultLimit.value = trackerDefault;
-  if (changedScope !== 'tracker' || overrideLimit.value === String(previous?.override ?? ''))
+  if (!changedScope || changedScope === 'roadmap' || overrideLimit.value === String(previous?.override ?? ''))
     overrideLimit.value = overrideValue;
   overrideLimit.placeholder = trackerDefault;
   inheritance.textContent = override === null ?
@@ -1204,9 +1206,11 @@ async function saveSettings(scope, value) {
   setSettingsBusy(true);
   settingsStatus.textContent = 'Saving settings…';
   try {
-    const data = await requestSettings({ name: 'maxIssuesPerWave', scope, value });
+    const data = await requestSettings(scope === 'cleanup'
+      ? { name: 'cleanupAfterMerge', scope: 'tracker', value }
+      : { name: 'maxIssuesPerWave', scope, value });
     showSettings(data, scope);
-    feed.settings(data.maxIssuesPerWave.effective);
+    if (scope !== 'cleanup') feed.settings(data.maxIssuesPerWave.effective);
     settingsStatus.textContent = 'Settings saved.';
   } catch (error) {
     settingsStatus.textContent = error.name === 'TimeoutError' ? 'Could not reach the tracker.' : error.message;
@@ -1216,6 +1220,10 @@ async function saveSettings(scope, value) {
   }
 }
 
+document.getElementById('cleanup-settings-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  saveSettings('cleanup', cleanupDefault.checked);
+});
 document.getElementById('tracker-default-form').addEventListener('submit', (event) => {
   event.preventDefault();
   saveSettings('tracker', defaultLimit.valueAsNumber);

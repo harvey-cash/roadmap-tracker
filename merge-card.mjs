@@ -11,7 +11,7 @@ async function requestMerge(path, target) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(target),
       redirect: 'error',
-      signal: AbortSignal.timeout(30000),
+      signal: AbortSignal.timeout(60000),
     });
     return { ok: response.ok, data: await response.json() };
   } catch {
@@ -19,13 +19,14 @@ async function requestMerge(path, target) {
   }
 }
 
-export function createMergeActions(refresh) {
+export function createMergeActions(refresh, requestSettings) {
   const dialog = document.getElementById('merge-dialog');
   const form = document.getElementById('merge-form');
   const pullLink = document.getElementById('merge-pull');
   const base = document.getElementById('merge-base');
   const head = document.getElementById('merge-head');
   const method = document.getElementById('merge-method');
+  const cleanup = document.getElementById('merge-cleanup');
   const error = document.getElementById('merge-error');
   const submit = document.getElementById('confirm-merge');
   const cancel = document.getElementById('cancel-merge');
@@ -39,7 +40,52 @@ export function createMergeActions(refresh) {
     if (busy) event.preventDefault();
   });
 
-  function open(trigger, target, methods, label) {
+  function showResult(label, data) {
+    const result = document.createElement('section');
+    const message = document.createElement('p');
+    message.textContent = label + (data.status === 'already_merged' ? ' was already merged.' : ' merged.');
+    const details = document.createElement('div');
+    const dismiss = document.createElement('button');
+    dismiss.type = 'button';
+    dismiss.className = 'close';
+    dismiss.textContent = 'Dismiss';
+    dismiss.addEventListener('click', () => result.remove());
+    result.append(message, details, dismiss);
+    status.prepend(result);
+
+    function showCleanup({ cleanup, cleanupId }) {
+      details.replaceChildren();
+      if (!cleanup) return;
+      const list = document.createElement('ul');
+      for (const [name, outcome] of [['Remote branch', cleanup.branch], ['Worktree', cleanup.worktree], ['Codex chat', cleanup.chat]]) {
+        const item = document.createElement('li');
+        item.textContent = name + ' · ' + outcome;
+        list.append(item);
+      }
+      details.append(list);
+      if (!cleanupId) return;
+      const retry = document.createElement('button');
+      const warning = document.createElement('span');
+      retry.type = 'button';
+      retry.className = 'close';
+      retry.textContent = 'Retry cleanup';
+      retry.addEventListener('click', async () => {
+        retry.disabled = dismiss.disabled = true;
+        warning.textContent = ' Retrying…';
+        const response = await requestMerge(mergePath + '/cleanup', { cleanupId });
+        dismiss.disabled = false;
+        if (response.ok && response.data.cleanup) showCleanup(response.data);
+        else {
+          warning.textContent = ' ' + (response.data.error || 'Could not confirm cleanup.');
+          retry.disabled = false;
+        }
+      });
+      details.append(retry, warning);
+    }
+    showCleanup(data);
+  }
+
+  async function open(trigger, target, methods, label) {
     selection = { trigger, target, label };
     pullLink.href = target.pullRequest;
     pullLink.textContent = label;
@@ -47,23 +93,29 @@ export function createMergeActions(refresh) {
     head.textContent = target.head;
     method.replaceChildren(...methods.map((value) => new Option(value, value)));
     error.textContent = '';
-    status.hidden = true;
-    submit.disabled = false;
+    cleanup.checked = false;
+    submit.disabled = cleanup.disabled = true;
     dialog.showModal();
     dialog.addEventListener('close', () => {
       if (!trigger.isConnected) document.getElementById('detail-link')?.focus({ preventScroll: true });
     }, { once: true });
+    const current = selection;
+    const settings = await requestSettings().catch(() => null);
+    if (current !== selection || !dialog.open) return;
+    if (!settings) error.textContent = 'Could not load settings. Cleanup defaults to off.';
+    cleanup.checked = settings?.cleanupAfterMerge === true;
+    submit.disabled = cleanup.disabled = false;
   }
 
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     if (!selection || busy || submit.disabled) return;
-    busy = submit.disabled = cancel.disabled = method.disabled = true;
+    busy = submit.disabled = cancel.disabled = cleanup.disabled = method.disabled = true;
     error.textContent = '';
     submit.textContent = 'Merging…';
     const { trigger, target, label } = selection;
-    const { ok, data } = await requestMerge(mergePath, { ...target, mergeMethod: method.value });
-    busy = cancel.disabled = method.disabled = false;
+    const { ok, data } = await requestMerge(mergePath, { ...target, mergeMethod: method.value, cleanup: cleanup.checked });
+    busy = cancel.disabled = cleanup.disabled = method.disabled = false;
     submit.textContent = 'Confirm merge';
     if (ok && ['merged', 'already_merged'].includes(data.status)) {
       const identity = target.pullRequest.toLowerCase();
@@ -71,8 +123,7 @@ export function createMergeActions(refresh) {
       for (const action of document.querySelectorAll('[data-merge-pull]'))
         if (action.dataset.mergePull === identity) action.remove();
       dialog.close();
-      status.hidden = false;
-      status.textContent = label + (data.status === 'already_merged' ? ' was already merged.' : ' merged.');
+      showResult(label, data);
       refresh();
     } else {
       error.textContent = data.error || 'GitHub did not confirm the merge.';

@@ -1,6 +1,9 @@
 export const maxIssuesPerWave = { initial: 5, min: 1, max: 10, issueScope: 'roadmap' };
 
-export const definitions = new Map([['maxIssuesPerWave', maxIssuesPerWave]]);
+export const definitions = new Map([
+  ['maxIssuesPerWave', maxIssuesPerWave],
+  ['cleanupAfterMerge', { initial: false }],
+]);
 
 export const codexReasoningEfforts = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'];
 
@@ -13,5 +16,6 @@ export function isCodexDefaults(value) {
 }
 
 export function isSettingValue(definition, value) {
+  if (typeof definition.initial === 'boolean') return typeof value === 'boolean';
   return Number.isInteger(value) && value >= definition.min && value <= definition.max;
 }

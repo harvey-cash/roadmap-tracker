@@ -171,6 +171,13 @@ function createGitHubAuth(config, { fetch: request = fetch, now = Date.now } = {
       session.token === authorization.token && session.expiresAt > now());
   }
 
+  async function forkAccess(req, target, authorization) {
+    if (req.method !== 'POST' || !sameOrigin(req)) return 'denied';
+    const { allowed, unavailable } = await permission(req, repositoryName(target));
+    if (unavailable || !isCurrentMergeSession(req, authorization)) return 'unavailable';
+    return allowed ? 'allowed' : 'denied';
+  }
+
   async function handle(req, res, url, roadmap) {
     const path = url.pathname;
     if (!Object.values(paths).includes(path)) return false;
@@ -273,7 +280,7 @@ function createGitHubAuth(config, { fetch: request = fetch, now = Date.now } = {
     res.end();
   }
 
-  return { authorizeMerge, isCurrentMergeSession, handle };
+  return { authorizeMerge, isCurrentMergeSession, forkAccess, handle };
 }
 
 module.exports = { authConfig, createGitHubAuth };

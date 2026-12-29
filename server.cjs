@@ -134,7 +134,7 @@ function service({
     repo?.visibility === 'PUBLIC' || allowed.has(repo?.nameWithOwner?.toLowerCase());
   const canShareRequestedRepository = (repo, requested) =>
     repo?.nameWithOwner?.toLowerCase() === requested.repository && canShare(repo);
-  const merge = mergePullRequests && githubAuth ? createPullRequestMerger(githubAuth, githubMergeFetch) : null;
+  const merger = mergePullRequests && githubAuth ? createPullRequestMerger(githubAuth, githubMergeFetch) : null;
   const settings = openSettings(join(cacheDir, 'settings.json'));
   const launcher = openCodexLauncher(codex, {
     lookupIssue, cacheDir, ...codexRuntime, getDefaults: settings.getCodexDefaults,
@@ -318,20 +318,22 @@ function service({
     return [200, settings.getCodexDefaults()];
   }
 
-  async function mergeResponse(req, preview) {
-    if (!merge) return [404, { code: 'disabled', error: 'Pull request merging is disabled.' }];
+  async function mergeResponse(req, preview, retry, tailscaleAuthorized) {
+    if (!merger) return [404, { code: 'disabled', error: 'Pull request merging is disabled.' }];
     if (req.method !== 'POST') return [405, { code: 'method_not_allowed', error: 'Send a POST request.' }];
     if (!sameOrigin(req)) return [403, { code: 'unauthorized', error: 'Submit merges from the tracker origin.' }];
     if (req.headers['content-type'] !== 'application/json')
       return [415, { code: 'invalid_request', error: 'Send the merge request as JSON.' }];
     const [status, body] = await readJson(req);
     if (status === 413) return [413, { code: 'invalid_request', error: 'The merge request is too long.' }];
+    const local = tailscaleAuthorized && launcher;
+    if (retry) return merger.retry(req, body, local);
     const targets = parseMergeRequest(body);
     if (!targets)
       return [400, { code: 'invalid_request', error: 'Send a roadmap URL, issue URL, pull request URL, and expected head SHA.' }];
     if (!registry.has(targets.roadmap.url))
       return [404, { code: 'not_linked', error: 'This roadmap is not configured.' }];
-    const result = await merge(req, targets, configured.has(targets.roadmap.url) ? undefined : canShare, preview);
+    const result = await merger.merge(req, targets, configured.has(targets.roadmap.url) ? undefined : canShare, preview, local);
     const changed = result[0] === 200 || [
       'stale_head', 'stale_base', 'not_ready', 'checks_not_green', 'merge_blocked', 'merge_outcome_unknown', 'unsupported_base',
       'github_merge_forbidden',
@@ -349,6 +351,7 @@ function service({
 
   const roadmapSettings = (url) => ({
     roadmap: url,
+    cleanupAfterMerge: settings.get('cleanupAfterMerge').trackerDefault,
     maxIssuesPerWave: settings.get('maxIssuesPerWave', 'roadmap', url),
   });
 
@@ -368,7 +371,8 @@ function service({
     if (!definition || (override ? definition.issueScope !== scope : scope !== 'tracker'))
       return [400, { error: 'Choose a supported setting and scope.' }];
     if (!(override && value === null) && !isSettingValue(definition, value))
-      return [400, { error: `Enter a whole number from ${definition.min} to ${definition.max}.` }];
+      return [400, { error: name === 'cleanupAfterMerge' ? 'Choose true or false.' :
+        `Enter a whole number from ${definition.min} to ${definition.max}.` }];
     try {
       await settings.save(name, value, override ? url : undefined);
     } catch {
@@ -525,8 +529,9 @@ function service({
         return res.end();
       }
       const mergePreview = url.pathname === '/pull-request-merges/preview';
-      if (url.pathname === '/pull-request-merges' || mergePreview) {
-        const [status, body] = await mergeResponse(req, mergePreview);
+      const retryCleanup = url.pathname === '/pull-request-merges/cleanup';
+      if (url.pathname === '/pull-request-merges' || mergePreview || retryCleanup) {
+        const [status, body] = await mergeResponse(req, mergePreview, retryCleanup, tailscaleAuthorized);
         res.writeHead(status, { 'Content-Type': 'application/json' });
         return res.end(JSON.stringify(body));
       }

@@ -5,6 +5,7 @@ const { isAbsolute, join, resolve } = require('node:path');
 const { promisify } = require('node:util');
 const { parseRepositoryUrl } = require('./roadmaps.cjs');
 const { AppServerResponseError, connectAppServer } = require('./codex-app-server.cjs');
+const { cleanLocalRun } = require('./local-cleanup.cjs');
 const { maxRecords, openRunJournal } = require('./codex-run-journal.cjs');
 
 const exec = promisify(execFile);
@@ -37,13 +38,13 @@ function childEnvironment() {
   return env;
 }
 
-async function runGit(checkout, args) {
+async function runGit(checkout, args, signal) {
   const env = { ...childEnvironment(), GIT_TERMINAL_PROMPT: '0' };
-  const { stdout } = await exec('git', ['-C', checkout, ...args], { env, timeout: 30000 });
+  const { stdout } = await exec('git', ['-C', checkout, ...args], { env, signal, timeout: 30000 });
   return stdout.trim();
 }
 
-async function prepareWorktree({ checkout, base }, repository, worktree, branch, git) {
+async function checkoutRoot(checkout, repository, git) {
   const root = await realpath(checkout);
   if (await realpath(await git(root, ['rev-parse', '--show-toplevel'])) !== root ||
       gitRemoteRepository(await git(root, ['remote', 'get-url', 'origin'])) !== repository ||
@@ -51,6 +52,11 @@ async function prepareWorktree({ checkout, base }, repository, worktree, branch,
         .split('\n').every((url) => gitRemoteRepository(url) === repository))
     throw Error('Invalid Codex checkout');
 
+  return root;
+}
+
+async function prepareWorktree({ checkout, base }, repository, worktree, branch, git) {
+  const root = await checkoutRoot(checkout, repository, git);
   const tracking = 'refs/remotes/origin/' + base;
   await git(root, ['fetch', '--no-tags', 'origin', 'refs/heads/' + base + ':' + tracking]);
   const commit = await git(root, ['rev-parse', '--verify', tracking + '^{commit}']);
@@ -365,6 +371,18 @@ function openCodexLauncher(options, {
       return publicRun(active.get(url) || [...runs.values()].findLast((run) => run.issue === url));
     },
     start,
+    async cleanup(target, previous) {
+      await ready;
+      const { repository } = target.issue;
+      const checkout = checkouts.get(repository)?.checkout;
+      const signal = AbortSignal.timeout(15000);
+      const cleanupGit = (dir, args) => git(dir, args, signal);
+      return cleanLocalRun(target, previous, {
+        runs: storageFault || closed || !checkout ? [] : [...runs.values()],
+        runsDir, git: cleanupGit, root: () => checkoutRoot(checkout, repository, cleanupGit),
+        connect: appServerConfigured && (() => connect(appServerSocket)),
+      });
+    },
     close() {
       closed = true;
       for (const run of active.values()) stopMonitor(run);
