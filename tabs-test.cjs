@@ -416,8 +416,59 @@ test('Codex activity follows fresh runs across filters, tab changes and reloads'
   await expect(links.last()).not.toHaveAccessibleName(/Codex working/);
 });
 
-test('a background spinner expires even after its board leaves the snapshot cache', async (t) => {
+test('access loss clears every tab and supersedes older reads across boards', async (t) => {
   const { page, origin } = await fixture(t);
+  await page.clock.install();
+  const delayed = Promise.withResolvers();
+  t.after(() => delayed.resolve());
+  let authorized = true;
+  let offline = false;
+  await page.route('**/snapshot?*', async (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    const n = Number(params.get('roadmap').split('/').at(-1));
+    const data = snapshot(n);
+    data.roadmap.issues[0].path = new URL(board(n + 20)).pathname;
+    if (params.has('version')) delete data.roadmap;
+    if (authorized) data.runs = [{ issue: board(n + 20), id: 'run-' + n, status: 'running' }];
+    if (offline) return route.abort();
+    if (n === 3) await delayed.promise;
+    return route.fulfill({ json: data });
+  });
+  await page.goto(origin);
+  const links = page.locator('#roadmaps a');
+  const indicators = links.locator('.codex-working:visible');
+  const names = page.getByRole('link', { name: /Codex working/ });
+  await expect(indicators).toHaveCount(1);
+  await page.clock.fastForward(5000);
+  await expect(indicators).toHaveCount(2);
+  offline = true;
+  await page.locator('#refresh').click();
+  await expect(page.locator('#sync')).toContainText('Tracker unavailable');
+  await expect(links.nth(1).locator('.codex-working')).toBeVisible();
+  offline = false;
+  await page.locator('#refresh').click();
+  await expect(indicators).toHaveCount(2);
+  const pending = page.waitForRequest((request) =>
+    new URL(request.url()).searchParams.get('roadmap') === board(3));
+  await page.clock.fastForward(5000);
+  await pending;
+  await expect(names).toHaveCount(2);
+  authorized = false;
+  await page.locator('#refresh').click();
+  await expect(indicators).toHaveCount(0);
+  await expect(names).toHaveCount(0);
+  delayed.resolve();
+  await expect(links.last()).toHaveAccessibleName(/0 need your attention/);
+  await expect(indicators).toHaveCount(0);
+  await expect(names).toHaveCount(0);
+  authorized = true;
+  await page.locator('#refresh').click();
+  await expect(indicators).toHaveCount(1);
+});
+
+test('an evicted board follows shared runs through resumption, interruption and expiry', async (t) => {
+  const { page, origin } = await fixture(t);
+  const shared = { issue: board(21), id: 'shared', status: 'awaiting-input', freshFor: 30000 };
   const urls = Array.from({ length: 13 }, (_, i) => board(i + 1));
   await page.route('**/roadmaps', (route) => route.fulfill({ json: urls }));
   await page.clock.install();
@@ -425,19 +476,25 @@ test('a background spinner expires even after its board leaves the snapshot cach
     const params = new URL(route.request().url()).searchParams;
     const n = Number(params.get('roadmap').split('/').at(-1));
     const data = snapshot(n);
-    data.roadmap.issues[0].path = new URL(board(n + 20)).pathname;
-    data.runs = n === 1 ? [{ issue: board(21), id: 'oldest', status: 'running', freshFor: 30000 }] : [];
+    const includesShared = n === 1 || n === 13;
+    data.roadmap.issues[0].path = new URL(includesShared ? shared.issue : board(n + 20)).pathname;
+    data.runs = includesShared ? [shared] : [];
     return route.fulfill({ json: data });
   });
   await page.goto(origin);
   const links = page.locator('#roadmaps a');
   const spinner = links.first().locator('.codex-working');
-  await expect(spinner).toBeVisible();
+  await expect(links.first().locator('.badge')).toHaveText('1');
+  await expect(spinner).toBeHidden();
   for (let n = 2; n <= 13; n++) {
     await links.nth(n - 1).click();
     await expect(page.locator('h1:visible')).toHaveText('Board ' + n);
   }
-  await expect(spinner).toBeVisible();
+  for (const status of ['running', 'interrupted', 'running']) {
+    shared.status = status;
+    await page.locator('#refresh').click();
+    await expect(links.locator('.codex-working:visible')).toHaveCount(status === 'running' ? 2 : 0);
+  }
   await page.clock.fastForward(30000);
   await expect(spinner).toBeHidden();
 });

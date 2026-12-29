@@ -4,6 +4,7 @@ import { schedule } from './waves.mjs';
 // and don't regress a run to an older GitHub observation from another tab.
 const recentRuns = new Map();
 let revision = 0;
+let revokedAt = 0;
 
 export function beginRunRead() {
   return { order: ++revision, at: Date.now() };
@@ -12,7 +13,7 @@ export function beginRunRead() {
 function remember(path, run, read) {
   const key = path.toLowerCase();
   const previous = recentRuns.get(key);
-  if (previous?.read.order > read.order) return;
+  if (read.order < revokedAt || previous?.read.order > read.order) return;
   if (run?.id && previous?.id === run.id && previous.updatedAt === run.updatedAt &&
       previous.status === run.status && previous.observed > run.observed) {
     // The lookup is current, but a different board saw GitHub more recently.
@@ -41,10 +42,22 @@ export function noteRun(path, run, read) {
   return changed !== undefined;
 }
 
-export function noteRuns(roadmap, runs, read) {
+export function noteRuns(roadmap, runs, read, hasSnapshot) {
   const summaries = new Map(runs?.map((run) => [run.issue, run]));
   const accepted = new Map();
   let changed = false;
+  // Run access applies to the whole workspace. A cold or failed board read
+  // cannot establish revocation. Ignore responses started before access loss.
+  if (hasSnapshot && !Array.isArray(runs) && read.order > revokedAt) {
+    revokedAt = read.order;
+    for (const [path, entry] of recentRuns) {
+      if (entry.read.order > revokedAt) continue;
+      clearTimeout(entry.timer);
+      recentRuns.delete(path);
+      accepted.set(path, null);
+      if (entry.status) changed = true;
+    }
+  }
   for (const issue of roadmap.issues) {
     const path = issue.path.toLowerCase();
     const run = summaries.get('https://github.com' + path);

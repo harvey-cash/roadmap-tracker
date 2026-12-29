@@ -9,7 +9,7 @@ export function stale(entry) {
 }
 
 // One foreground request and one rotating background request. Keep the large
-// payloads bounded like the server cache, retaining only counts and active issue paths for older tabs.
+// payloads bounded like the server cache, retaining only counts and open issue paths for older tabs.
 export function snapshots(show, badge) {
   const cache = new Map();
   const pending = new Map();
@@ -22,7 +22,7 @@ export function snapshots(show, badge) {
 
   function updateBadge(url, entry) {
     if (entry.roadmap) entry.needs = counts(entry.roadmap, entry.waveLimit).needs;
-    const issues = entry.roadmap?.issues ?? entry.working ?? [];
+    const issues = entry.roadmap?.issues ?? entry.openIssues ?? [];
     entry.codexWorking = issues.some(codexWorking);
     badge(url, entry.needs, stale(entry), entry.codexWorking);
   }
@@ -39,7 +39,8 @@ export function snapshots(show, badge) {
     if (payloads.length >= 12) {
       const [, oldest] = payloads[0];
       // Keep expiry and sheet updates working after the full board is evicted.
-      oldest.working = oldest.roadmap.issues.filter(codexWorking).map(({ path }) => ({ path }));
+      oldest.openIssues = oldest.roadmap.issues
+        .filter((issue) => !issue.closed && !issue.cancelled).map(({ path }) => ({ path }));
       delete oldest.roadmap;
       delete oldest.version;
     }
@@ -75,7 +76,7 @@ export function snapshots(show, badge) {
     const { runs, ...board } = data;
     const entry = {
       ...previous,
-      working: undefined,
+      openIssues: undefined,
       warning: '',
       refreshing: false,
       waveLimit: previous?.waveLimit ?? maxIssuesPerWave.initial,
@@ -86,7 +87,7 @@ export function snapshots(show, badge) {
     if (!background && revision !== settingsRevision) entry.waveLimit = activeLimit;
     // Give an in-progress read one quick follow-up, then rejoin the queue.
     if (background && entry.refreshing && !previous?.refreshing) followUp = url;
-    if (entry.roadmap) noteRuns(entry.roadmap, runs, runRead);
+    if (entry.roadmap) noteRuns(entry.roadmap, runs, runRead, Boolean(board.roadmap || board.version));
     store(url, entry);
     if (!background) timer = setTimeout(refresh, data.refreshing ? 2000 : minute);
   }
