@@ -19,7 +19,7 @@
   padding: 6px;
 }
 
-.roadmap-bar button:hover, #roadmaps a:hover, #tab-dialog button:not(.close):hover,
+.roadmap-bar button:hover, .roadmap-tab:hover, #tab-dialog button:not(.close):hover,
 #registered-list button:hover {
   background: var(--raised);
 }
@@ -66,19 +66,75 @@
   scrollbar-color: var(--border) transparent;
 }
 
+.roadmap-tab {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  border-radius: 8px 8px 0 0;
+  min-width: min(100%, 124px);
+  max-width: min(100%, 196px);
+  transition: background 120ms;
+  position: relative;
+}
+
+.roadmap-tab[data-drop]::after {
+  content: '';
+  position: absolute;
+  inset-block: 2px;
+  left: 0;
+  border-left: 3px solid var(--accent);
+  pointer-events: none;
+}
+
+.roadmap-tab[data-drop="after"]::after { left: auto; right: 0; }
+
 #roadmaps a {
+  flex: 1 auto;
   text-decoration: none;
   color: var(--text);
-  border-radius: 8px 8px 0 0;
   font-size: 13px;
   min-height: 44px;
   padding: 6px 10px;
-  min-width: min(100%, 124px);
+  min-width: 0;
   gap: 4px;
-  max-width: min(100%, 196px);
   outline-offset: -2px;
-  transition: background 120ms;
 }
+
+#roadmaps a:has(+ button:not([hidden])) { padding-right: 4px; }
+
+#roadmaps button {
+  min-width: 24px;
+  min-height: 24px;
+  margin-right: 4px;
+  padding: 0;
+  font-size: 18px;
+  color: var(--muted);
+}
+
+#roadmaps button:hover { color: var(--text); background: var(--border); }
+
+#tab-menu {
+  position: fixed;
+  z-index: 10;
+  width: min(160px, 100vw);
+  max-height: 100dvh;
+  overflow: auto;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 4px;
+  box-shadow: 0 6px 20px #0006;
+}
+
+#tab-menu button {
+  width: 100%;
+  min-height: 34px;
+  border: none;
+  text-align: left;
+  outline-offset: -2px;
+}
+
+#tab-menu button:is(:hover:enabled, :focus) { background: var(--border); }
 
 .tab-number {
   flex-shrink: 0;
@@ -86,7 +142,7 @@
   color: var(--muted);
 }
 
-#roadmaps a[aria-current] {
+.roadmap-tab:has([aria-current]) {
   background: var(--raised);
   box-shadow: inset 0 2px var(--accent);
 }
@@ -247,5 +303,5 @@
 
 @media (prefers-reduced-motion: reduce) {
   #sync.busy::before, #save-roadmap:disabled::before, #browse-repository:disabled::before { animation: none; }
-  #roadmaps a { transition: none; }
+  .roadmap-tab { transition: none; }
 }

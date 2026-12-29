@@ -24,11 +24,15 @@ saves the registration in `roadmaps.json` under `TRACKER_CACHE`.
 
 ## Work with roadmaps
 
-The first visit opens the registered boards. Use **☰ Manage tabs** to move,
-rename, close or reopen a tab. Drag tabs to reorder them. The browser remembers
-your open boards, order, names and active tab locally. Closing the last tab
-leaves an empty workspace. A direct board link reopens its tab. These actions
-leave shared registrations and GitHub titles alone.
+The first visit opens the registered boards. Drag tabs to reorder them. On
+desktop, use **×** to close a tab or right-click it to rename, move or close it.
+Shift+F10 or the Menu key opens the same menu on a focused tab. Use **☰ Manage
+tabs** to find boards and reopen closed tabs. On touch devices and narrow
+screens this dialog also offers move, rename and close controls.
+
+The browser remembers your open boards, order, names and active tab locally.
+Closing the last tab leaves an empty workspace. A direct board link reopens
+its tab. These actions leave shared registrations and GitHub titles alone.
 
 With focus in the strip, use Left, Right, Home or End to move focus and Enter
 or Space to switch. Shift+Left and Shift+Right move a tab. F2 renames it and
