@@ -371,10 +371,11 @@ h1 { margin: 2px 0 0; color: var(--text); font-size: clamp(18px, 4vw, 22px); lin
 @media (prefers-reduced-motion: no-preference) {
   .node, .counters button { transition: background-color .14s, border-color .14s; }
   .meta > .mark[data-s='doing'] svg,
-  button[aria-busy='true']::before { animation: issue-in-progress 900ms linear infinite; }
+  .codex-working, button[aria-busy='true']::before { animation: issue-in-progress 900ms linear infinite; }
 }
-button[aria-busy='true']::before {
-  content: '';
+button[aria-busy='true']::before { content: ''; }
+.codex-working { color: var(--accent); }
+.codex-working, button[aria-busy='true']::before {
   display: inline-block;
   width: .8em;
   height: .8em;

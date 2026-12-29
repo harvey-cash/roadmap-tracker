@@ -58,6 +58,12 @@ export function noteRuns(roadmap, runs, read) {
   window.dispatchEvent(new CustomEvent('runsnapshot', { detail: { accepted, authorized: Array.isArray(runs) } }));
 }
 
+export function codexWorking(issue) {
+  const run = recentRuns.get(issue.path.toLowerCase());
+  return !issue.closed && !issue.cancelled && !run?.stale &&
+    (run?.status === 'starting' || run?.status === 'running');
+}
+
 export function reviewPull(issue) {
   return issue.open.find((pr) => pr.stage === 'In review' && pr.ci === 'SUCCESS');
 }

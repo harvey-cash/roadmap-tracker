@@ -346,6 +346,102 @@ test('selecting a board with a pending inactive read supersedes its delayed resp
   await expect(page.locator('#roadmaps [aria-current] .badge')).toHaveText('');
 });
 
+test('Codex activity follows fresh runs across filters, tab changes and reloads', async (t) => {
+  const { page, origin } = await fixture(t, 2);
+  await page.clock.install();
+  const first = { issue: board(20), id: 'first', status: 'running' };
+  const second = { issue: board(21), id: 'second', status: 'starting' };
+  const other = { issue: board(23), id: 'other', status: 'running' };
+  let authorized = true;
+  await page.route('**/snapshot?*', (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    const n = params.get('roadmap') === board(1) ? 1 : 2;
+    const data = snapshot(n);
+    const issue = (number) => ({
+      ...data.roadmap.issues[0], number, id: String(number), path: new URL(board(number)).pathname,
+    });
+    data.roadmap.issues = n === 1 ? [
+      { ...issue(20), status: 'doing', labels: ['in-progress'] },
+      { ...issue(21), open: [{ number: 50, path: '/example/studio/pull/50', stage: 'Draft', ci: 'PENDING' }] },
+      { ...issue(22), reviewRequired: true },
+    ] : [issue(23)];
+    if (params.has('version')) delete data.roadmap;
+    if (authorized) data.runs = n === 1 ? [first, second] : [other];
+    return route.fulfill({ json: data });
+  });
+  await page.goto(origin);
+  const links = page.locator('#roadmaps a');
+  const spinner = links.first().locator('.codex-working');
+  const background = links.last().locator('.codex-working');
+  const refresh = page.locator('#refresh');
+  await expect(links.first()).toHaveAccessibleName('example/studio #1 · Codex working · 1 need your attention');
+  await expect(links.first().locator('.badge')).toHaveText('1');
+  await page.locator('#filter-needs').click();
+  await expect(page.locator('[data-issue="20"]')).toBeHidden();
+  await expect(page.locator('[data-issue="21"]')).toBeHidden();
+  await expect(spinner).toBeVisible();
+  await expect(spinner).toHaveCSS('animation-name', 'none');
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await expect(spinner).toHaveCSS('animation-name', 'issue-in-progress');
+  await page.clock.fastForward(5000);
+  await expect(background).toBeVisible();
+
+  first.status = 'completed';
+  await refresh.click();
+  await expect(refresh).toBeEnabled();
+  await expect(spinner).toBeVisible();
+  second.status = 'interrupted';
+  await refresh.click();
+  await expect(spinner).toBeHidden();
+  await expect(background).toBeVisible();
+  await links.last().click();
+  await expect(page.locator('h1:visible')).toHaveText('Board 2');
+  await page.reload();
+  await expect(background).toBeVisible();
+  other.status = 'awaiting-input';
+  await refresh.click();
+  await expect(background).toBeHidden();
+  await expect(links.last().locator('.badge')).toHaveText('1');
+  other.status = 'running';
+  other.freshFor = 3000;
+  await refresh.click();
+  await expect(background).toBeVisible();
+  await page.clock.fastForward(3000);
+  await expect(background).toBeHidden();
+  await refresh.click();
+  await expect(background).toBeVisible();
+  authorized = false;
+  await refresh.click();
+  await expect(background).toBeHidden();
+  await expect(links.last()).not.toHaveAccessibleName(/Codex working/);
+});
+
+test('a background spinner expires even after its board leaves the snapshot cache', async (t) => {
+  const { page, origin } = await fixture(t);
+  const urls = Array.from({ length: 13 }, (_, i) => board(i + 1));
+  await page.route('**/roadmaps', (route) => route.fulfill({ json: urls }));
+  await page.clock.install();
+  await page.route('**/snapshot?*', (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    const n = Number(params.get('roadmap').split('/').at(-1));
+    const data = snapshot(n);
+    data.roadmap.issues[0].path = new URL(board(n + 20)).pathname;
+    data.runs = n === 1 ? [{ issue: board(21), id: 'oldest', status: 'running', freshFor: 30000 }] : [];
+    return route.fulfill({ json: data });
+  });
+  await page.goto(origin);
+  const links = page.locator('#roadmaps a');
+  const spinner = links.first().locator('.codex-working');
+  await expect(spinner).toBeVisible();
+  for (let n = 2; n <= 13; n++) {
+    await links.nth(n - 1).click();
+    await expect(page.locator('h1:visible')).toHaveText('Board ' + n);
+  }
+  await expect(spinner).toBeVisible();
+  await page.clock.fastForward(30000);
+  await expect(spinner).toBeHidden();
+});
+
 test('one private summary read updates inactive tabs and rejects an older response after a sheet lookup', async (t) => {
   const { page, origin } = await fixture(t);
   await page.clock.install();
@@ -380,10 +476,12 @@ test('one private summary read updates inactive tabs and rejects an older respon
   await expect(card).toContainText('Active');
   release.resolve();
   await expect(links.nth(1).locator('.badge')).toHaveText('');
+  await expect(links.nth(1).locator('.codex-working')).toBeVisible();
   run.status = 'failed';
   await page.clock.fastForward(5000);
   await expect(links.nth(2).locator('.badge')).toHaveText('1');
   await expect(links.nth(1).locator('.badge')).toHaveText('1');
+  await expect(links.locator('.codex-working:visible')).toHaveCount(0);
   await expect(sheet).toContainText('Inspect the run in Desktop');
   await expect(card).toContainText('Run failed');
   assert.deepEqual(reads, [1, 2, 3]);

@@ -49,14 +49,15 @@ export function createTabs(registered, requested, change, register) {
   const boardUrl = (url) => url ? '/?' + new URLSearchParams({ roadmap: url }) : '/';
 
   function badge(node, url) {
-    const { needs, stale } = badges.get(url) ?? {};
+    const { needs, stale, working } = badges.get(url) ?? {};
     const unknown = needs === undefined;
     node.hidden = needs === 0;
     node.textContent = unknown ? '…' : node.hidden ? '' : needs + (stale ? '?' : '');
     node.className = needs ? 'badge amber' : 'badge';
     node.title = unknown ? 'Attention count unavailable' :
       (stale ? 'Saved count · ' : '') + needs + ' need your attention';
-    node.parentElement.setAttribute('aria-label', title(url) + ' · ' + node.title);
+    node.previousElementSibling.hidden = !working;
+    node.parentElement.setAttribute('aria-label', title(url) + (working ? ' · Codex working' : '') + ' · ' + node.title);
   }
 
   function label(node, url) {
@@ -73,8 +74,11 @@ export function createTabs(registered, requested, change, register) {
       node.append(suffix);
     } else name.textContent = title(url);
     if (open.includes(url)) {
+      const spinner = document.createElement('span');
+      spinner.className = 'codex-working';
+      spinner.title = 'Codex working';
       const count = document.createElement('span');
-      node.append(count);
+      node.append(spinner, count);
       badge(count, url);
     }
     if (url === active) node.setAttribute('aria-current', 'page');
@@ -254,10 +258,10 @@ export function createTabs(registered, requested, change, register) {
       if (!registered.includes(url)) registered.push(url);
       activate(url);
     },
-    setBadge(url, needs, stale) {
+    setBadge(url, needs, stale, working) {
       const last = badges.get(url);
-      if (last && last.needs === needs && last.stale === stale) return;
-      badges.set(url, { needs, stale });
+      if (last && last.needs === needs && last.stale === stale && last.working === working) return;
+      badges.set(url, { needs, stale, working });
       for (const count of document.querySelectorAll('[data-board] > .badge'))
         if (count.parentElement.dataset.board === url) badge(count, url);
       revealCurrent();
