@@ -1245,6 +1245,112 @@ test('workflow actions highlight the next step on desktop and mobile', async (t)
   }
 });
 
+test('merge results respect board selection, filters, scroll and focus across refreshes', async (t) => {
+  const dir = await fs.mkdtemp(join(tmpdir(), 'roadmap-merge-context-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const roadmaps = [285, 286].map((number) => 'https://github.com' + path + number);
+  const server = service({ roadmaps, cacheDir: dir });
+  await new Promise((resolve) => server.listen(0, 'localhost', resolve));
+  t.after(() => closeTestServer(server));
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 375, height: 812 } });
+  page.setDefaultTimeout(10000);
+  const issues = Array.from({ length: 24 }, (_, index) => {
+    const number = index + 1;
+    const pull = { number, path: '/example/demo/pull/' + number, head: 'a'.repeat(40),
+      base: 'main', stage: 'In review', ci: 'SUCCESS' };
+    return makeIssue(number, [], { status: 'pr', open: [pull], pull });
+  });
+  const refresh = Promise.withResolvers();
+  t.after(refresh.resolve);
+  await page.route('**/snapshot?*', async (route) => {
+    const url = new URL(route.request().url()).searchParams.get('roadmap');
+    const number = Number(url.split('/').at(-1));
+    if (issues[9].closed) await refresh.promise;
+    await route.fulfill({ json: { roadmap: { path: path + number, number, title: 'Board ' + number, issues, external: [] } } });
+  });
+  await page.route('**/pull-request-merges/preview', (route) => route.fulfill({
+    json: { ...route.request().postDataJSON(), methods: ['merge'] },
+  }));
+  await page.goto('http://localhost:' + server.address().port);
+  const card = (number) => page.locator('[data-issue="' + number + '"]');
+  const tab = (index) => page.locator('#roadmaps [data-board="' + roadmaps[index] + '"]');
+  const info = page.locator('#info');
+  const filter = page.locator('#filter-needs');
+  const dialog = page.locator('#merge-dialog');
+  const submit = async () => {
+    await page.locator('[data-merge-pull]').click();
+    await page.locator('#confirm-merge').click();
+  };
+  await filter.click();
+  await card(10).click();
+  await page.route('**/pull-request-merges', (route) => route.fulfill({
+    status: 502, json: { code: 'merge_outcome_unknown', error: 'Unknown outcome' },
+  }), { times: 1 });
+  await submit();
+  await expect(dialog.getByRole('alert')).toHaveText('Unknown outcome');
+  await page.locator('#cancel-merge').click();
+  await expect(card(10)).toHaveAttribute('aria-expanded', 'true');
+
+  await page.route('**/pull-request-merges', (route) => {
+    issues[9] = makeIssue(10, [], { status: 'done', closed: true });
+    return route.fulfill({ json: { status: 'merged' } });
+  }, { times: 1 });
+  const top = await page.evaluate(() => scrollY);
+  assert.ok(top > 0);
+  await submit();
+  await expect(dialog).toBeHidden();
+  await expect(info).toBeHidden();
+  await expect(card(10)).toBeFocused();
+  assert.equal(await page.evaluate(() => scrollY), top);
+  refresh.resolve();
+  await expect(card(10)).toBeHidden();
+  await expect(filter).toBeFocused();
+  await expect(filter).toHaveAttribute('aria-pressed', 'true');
+  assert.equal(await page.evaluate(() => scrollY), top);
+
+  // A background refresh can also hide the card before confirmation returns.
+  const confirmed = Promise.withResolvers();
+  t.after(confirmed.resolve);
+  await page.route('**/pull-request-merges', async (route) => {
+    await confirmed.promise;
+    await route.fulfill({ json: { status: 'merged' } });
+  }, { times: 1 });
+  await card(9).click();
+  await submit();
+  issues[8] = makeIssue(9, [], { status: 'done', closed: true });
+  await page.locator('#refresh').evaluate((node) => node.click());
+  await expect(card(9)).toBeHidden();
+  confirmed.resolve();
+  await expect(dialog).toBeHidden();
+  await expect(filter).toBeFocused();
+  await expect(info).toBeHidden();
+
+  for (const switchTabs of [false, true]) {
+    const finish = Promise.withResolvers();
+    t.after(finish.resolve);
+    await page.route('**/pull-request-merges', async (route) => {
+      await finish.promise;
+      await route.fulfill({ json: { status: 'already_merged' } });
+    }, { times: 1 });
+    await card(switchTabs ? 12 : 11).click();
+    await submit();
+    // Simulate navigation while the modal makes ordinary clicks inert.
+    if (switchTabs) await tab(1).evaluate((node) => node.click());
+    const other = card(switchTabs ? 12 : 13);
+    await other.evaluate((node) => node.click());
+    await expect(other).toHaveAttribute('aria-expanded', 'true');
+    finish.resolve();
+    await expect(dialog).toBeHidden();
+    await expect(other).toHaveAttribute('aria-expanded', 'true');
+    if (switchTabs) {
+      await tab(0).click();
+      await expect(info).toBeHidden();
+    }
+  }
+});
+
 test('issue details confirm an exact green pull request and refresh after a merge', async (t) => {
   const dir = await fs.mkdtemp(join(tmpdir(), 'roadmap-browser-pr-merge-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
@@ -1465,7 +1571,10 @@ test('issue details confirm an exact green pull request and refresh after a merg
   const toast = page.locator('#merge-status button');
   await expect(toast).toContainText('PR #512345678 merged.');
   await expect(toast).toContainText('Check cleanup');
-  await expect(page.locator('#detail-link')).toBeFocused();
+  await expect(dialog).toBeHidden();
+  await expect(page.locator('#info')).toBeHidden();
+  await expect(card).toBeFocused();
+  await expect(card).toHaveAttribute('aria-expanded', 'false');
   await expect(page.locator('#merge-status')).toHaveAttribute('role', 'status');
   await expect(selected).toHaveCount(0);
   assert.equal(await boardTop(), before);
@@ -1494,8 +1603,13 @@ test('issue details confirm an exact green pull request and refresh after a merg
 
   // A second merge finishes before the first toast expires.
   await page.route('**/pull-request-merges', (route) => route.fulfill({ json: { status: 'already_merged' } }));
+  await card.click();
   await page.getByRole('button', { name: /^Merge PR.*#50$/ }).click();
   await confirm.click();
+  await expect(dialog).toBeHidden();
+  await expect(page.locator('#info')).toBeHidden();
+  await expect(card).toBeFocused();
+  await card.click();
   await expect(actions).toHaveCount(0);
   await expect(toast).toContainText('PR #512345678 merged.');
   for (const [width, height] of [[1280, 720], [320, 568]]) {

@@ -135,8 +135,8 @@ export function createMergeActions(refresh, requestSettings, checkAuth) {
     if (busy) event.preventDefault();
   });
 
-  async function open(trigger, target, title, label) {
-    selection = { trigger, target, label };
+  async function open(trigger, target, title, label, onMerged) {
+    selection = { trigger, target, label, onMerged };
     pullLink.href = target.pullRequest;
     const [, owner, name, , number] = new URL(target.pullRequest).pathname.split('/');
     pullLink.textContent = (title || 'Pull request') + ' #' + number;
@@ -150,7 +150,7 @@ export function createMergeActions(refresh, requestSettings, checkAuth) {
     dialog.showModal();
     dialog.querySelector('.merge-review').scrollTop = 0;
     dialog.addEventListener('close', () => {
-      if (!trigger.isConnected) document.getElementById('detail-link')?.focus({ preventScroll: true });
+      if (selection === current && !trigger.isConnected) document.getElementById('detail-link')?.focus({ preventScroll: true });
     }, { once: true });
     const current = selection;
     const [settings, { ok, data }] = await Promise.all([
@@ -180,7 +180,7 @@ export function createMergeActions(refresh, requestSettings, checkAuth) {
     error.textContent = '';
     submit.ariaBusy = 'true';
     submit.lastChild.textContent = 'Merging…';
-    const { trigger, target, label, mergeMethod } = selection;
+    const { trigger, target, label, mergeMethod, onMerged } = selection;
     const { ok, data } = await requestMerge(mergePath, { ...target, mergeMethod, cleanup: cleanup.checked });
     busy = cancel.disabled = cleanup.disabled = false;
     submit.ariaBusy = 'false';
@@ -190,22 +190,24 @@ export function createMergeActions(refresh, requestSettings, checkAuth) {
       merged.add(identity);
       for (const action of document.querySelectorAll('[data-merge-pull]'))
         if (action.dataset.mergePull === identity) action.remove();
+      selection = null;
       dialog.close();
+      onMerged();
       showResult(label, data);
-      refresh();
+      refresh(target.roadmap);
     } else {
       error.textContent = data.error || 'GitHub did not confirm the merge.';
       const needsRefresh = changed.has(data.code) || !data.code;
       const removeTrigger = needsRefresh || ['unauthorized', 'github_session_rejected'].includes(data.code);
       submit.disabled = removeTrigger || data.code === 'merge_method_blocked';
       if (removeTrigger) trigger.remove();
-      if (needsRefresh) refresh();
+      if (needsRefresh) refresh(target.roadmap);
       error.focus({ preventScroll: true });
     }
   });
 
   // Check one candidate at a time. Changing cards stops checks for former details.
-  return async function addActions(candidates, roadmap, issue, element, position) {
+  return async function addActions(candidates, roadmap, issue, element, onMerged) {
     for (const { row, pull } of candidates) {
       if (!row.isConnected) return;
       if (pull.stage !== 'In review' || pull.ci !== 'SUCCESS' || !pull.head || !pull.base) continue;
@@ -241,9 +243,8 @@ export function createMergeActions(refresh, requestSettings, checkAuth) {
         retry.onclick = () => {
           message.remove();
           retry.remove();
-          addActions([{ row, pull }], roadmap, issue, element, position);
+          addActions([{ row, pull }], roadmap, issue, element, onMerged);
         };
-        position();
         continue;
       }
       const label = new URL(pullRequest).pathname.slice(1).replace('/pull/', ' PR #');
@@ -251,8 +252,7 @@ export function createMergeActions(refresh, requestSettings, checkAuth) {
       button.type = 'button';
       button.dataset.mergePull = identity;
       button.setAttribute('aria-label', 'Merge PR · ' + label);
-      button.addEventListener('click', () => open(button, target, data.title, label));
-      position();
+      button.addEventListener('click', () => open(button, target, data.title, label, onMerged));
     }
   };
 }

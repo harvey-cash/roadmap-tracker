@@ -128,12 +128,30 @@ function restoreBoard() {
 
 function save() {
   if (!storageKey || !content.querySelector('#plot')) return;
-  const state = { selected, expanded, filter, historyOpen, opened: [...openedWaves], y: scrollY };
-  contexts.set(storageKey, state);
+  saveContext(storageKey, { selected, expanded, filter, historyOpen, opened: [...openedWaves], y: scrollY });
+}
+
+function saveContext(key, state) {
+  contexts.set(key, state);
   try {
-    sessionStorage.setItem(storageKey, JSON.stringify(state));
+    sessionStorage.setItem(key, JSON.stringify(state));
   } catch {
     // Storage can be unavailable in private browsing.
+  }
+}
+
+// A refresh can replace the sheet while the confirmation dialog is open.
+let closeMergedSheet;
+function mergedIssue(key, id) {
+  if (key === storageKey && closeMergedSheet) {
+    if (!selected || selected === id) closeMergedSheet(id);
+    return;
+  }
+  const state = contexts.get(key);
+  if (state?.selected === id) saveContext(key, { ...state, selected: null, expanded: false });
+  if (key === storageKey && selected === id) {
+    selected = null;
+    expanded = false;
   }
 }
 history.scrollRestoration = 'manual';
@@ -168,6 +186,7 @@ function boardRows(plan, attributions) {
 }
 
 function render(snapshot, waveLimit) {
+  const boardKey = storageKey;
   const plan = schedule(
     snapshot.issues, snapshot.external, waveLimit, snapshot.waveHistory,
   );
@@ -229,7 +248,7 @@ function render(snapshot, waveLimit) {
     for (const issue of all) issue.outer.hidden = !!filter && !issue.presentation[filter];
     noResults.hidden = !filter || all.some((issue) => !issue.outer.hidden);
     if (byId.get(hovered)?.outer.hidden) hovered = null;
-    if (byId.get(selected)?.outer.hidden) choose(null, true);
+    if (selected && (!byId.has(selected) || byId.get(selected).outer.hidden)) choose(null, true);
   }
   if (!all.length) element('p', content, 'notice', 'No sub-issues on GitHub.');
   else if (all.every((issue) => issue.closed)) element('p', content, 'notice', 'All issues closed.');
@@ -484,7 +503,6 @@ function render(snapshot, waveLimit) {
       makeRow({ releases: [], remaining: held.slice(i, i + waveLimit) });
   }
 
-  applyFilter();
   window.addEventListener('attentionchange', () => {
     for (const issue of all) issue.updateStatus();
     applyFilter();
@@ -591,6 +609,20 @@ function render(snapshot, waveLimit) {
     card?.focus();
   }
 
+  function boardFocus(id) {
+    const issue = byId.get(id);
+    if (issue?.btn.checkVisibility()) return issue.btn;
+    if (filter) return buttons.get(filter).button;
+    if (issue?.disclosure?.checkVisibility()) return issue.disclosure;
+    return historyButton ?? buttons.get('needs').button;
+  }
+
+  closeMergedSheet = (id) => {
+    choose(null, true);
+    boardFocus(id).focus({ preventScroll: true });
+  };
+  signal.addEventListener('abort', () => { closeMergedSheet = undefined; });
+
   const preview = new ResizeObserver(() => {
     const description = info.querySelector('.description');
     if (!description) return;
@@ -659,7 +691,8 @@ function render(snapshot, waveLimit) {
         element('span', row, 'pr-indicator', pull.stage + ' · ' + checks).dataset.tone = tone;
         return { row, pull };
       });
-      addMergeActions(pullRows, 'https://github.com' + snapshot.path, issueLink.href, element, () => {});
+      addMergeActions(pullRows, 'https://github.com' + snapshot.path, issueLink.href, element,
+        () => mergedIssue(boardKey, issue.id));
       const waiting = blockers(issue);
       if (waiting.length) refs('Blocked by', waiting, '');
       const prerequisites = issue.after.filter((id) => !waiting.includes(id));
@@ -715,13 +748,14 @@ function render(snapshot, waveLimit) {
     highlight(hovered ?? selected);
   }
 
+  applyFilter();
   choose(selected);
   layout();
   observer?.disconnect();
   observer = new ResizeObserver(layout);
   observer.observe(rows);
   info.scrollTop = detailScroll;
-  let restoreFocus = byId.get(focusedIssue)?.btn;
+  let restoreFocus = focusedIssue && boardFocus(focusedIssue);
   if (focusedControl) restoreFocus = document.getElementById(focusedControl);
   else if (focusedRelease)
     restoreFocus = [...content.querySelectorAll('[data-release-focus]')]
@@ -754,8 +788,8 @@ function boardEndpoint(path) {
   return endpoint;
 }
 
-function update() {
-  feed.refresh();
+function update(target) {
+  if (target === roadmap) feed.refresh();
 }
 
 function showSnapshot(entry) {
