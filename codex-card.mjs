@@ -106,7 +106,8 @@ export function addCodexAction(details, element, issue, roadmap, reportRun, prev
     }[run?.status];
     const limitation = run?.status === 'running' && run.inputSupported === false
       ? ' · Input detection unavailable. Check Desktop.' : '';
-    if (!active || run?.id !== stopNotice?.id) stopNotice = undefined;
+    // A failed lookup has no run ID and cannot resolve a pending Stop error.
+    if (!active || (run.id && run.id !== stopNotice?.id)) stopNotice = undefined;
     const message = (text ?? '') + limitation + (run?.stale ? ' · Board status stale' : '');
     show(stopNotice ? stopNotice.message + ' · ' + message : message, run);
     if (dialog.open && !sameTurn(run)) {
@@ -149,8 +150,12 @@ export function addCodexAction(details, element, issue, roadmap, reportRun, prev
       if (!reportRun(run, read)) return;
       section.hidden = !data.available;
       presentRun(run);
-      if (data.available && failure && !activeStatuses.has(run?.status) && failure !== run?.error)
-        show(failure);
+      if (data.available && failure && !activeStatuses.has(run?.status) && failure !== run?.error) {
+        // A lost launch response can be followed by a newly finished turn.
+        // Keep its outcome and chat, but don't attribute an older run to a retry.
+        if (run?.id && run.id !== waiting.previousId) status.prepend(failure + ' · ');
+        else show(failure);
+      }
     } else if (code >= 500 || code === 408 || code === 429) {
       // Retry even the first lookup after reload. Never enable a second launch
       // while the outcome of a request is unknown.
@@ -188,7 +193,7 @@ export function addCodexAction(details, element, issue, roadmap, reportRun, prev
     const url = new URL(endpoint);
     if (turn) url.pathname += '/stop';
     const result = requestRun(url, { issue, ...turn }).finally(() => pending.delete(issueKey));
-    pending.set(issueKey, { result, stop: turn, read: beginRunRead() });
+    pending.set(issueKey, { result, stop: turn, previousId: displayed?.id, read: beginRunRead() });
     inspect();
     status.focus({ preventScroll: true });
   }

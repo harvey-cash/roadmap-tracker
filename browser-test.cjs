@@ -1736,13 +1736,22 @@ test('issue details authorize a Codex start and recover the exact run without re
   // The server accepted the launch but the response never reached the panel.
   await page.route((url) => url.pathname === '/codex-runs' && !url.searchParams.has('issue'), async (route) => {
     await route.fetch();
+    if (app.turns.length === 3) app.finish(2);
     await route.abort();
-  }, { times: 1 });
+  }, { times: 2 });
   await start.click();
   await expect(feedback).toHaveText(/Codex is already running · Run /);
   assert.equal(threadAttempts, 3);
   assert.equal(app.turns.length, 2);
-  assert.deepEqual(requests.map(({ body }) => body.issue), [1, 2, 2, 2].map((id) =>
+  // A second lost response can be followed by a terminal first lookup.
+  app.finish(1);
+  await expect(start).toBeEnabled();
+  await start.click();
+  await expect(feedback).toContainText('Could not reach the Codex launcher.');
+  await expect(feedback).toContainText('Codex turn finished');
+  await expect(feedback).toContainText(app.turns[2].thread.name);
+  await expect(start).toBeEnabled();
+  assert.deepEqual(requests.map(({ body }) => body.issue), [1, 2, 2, 2, 2].map((id) =>
     'https://github.com/example/demo/issues/' + id));
   assert.ok(requests.every(({ authorization }) => authorization === undefined));
 });
@@ -1876,11 +1885,16 @@ test('Tailscale operators launch once, recover and confirm Stop by keyboard and 
   await confirm.tap();
   await expect(feedback).toHaveText('Stopping Codex…');
   await expect(stop).toBeDisabled();
+  await page.route('**/codex-runs?*', (route) => route.abort(), { times: 1 });
   releaseStop.resolve();
+  await expect(feedback).toContainText('Codex turn status is unconfirmed.');
+  await expect(feedback).toContainText('Could not confirm Stop.');
+  await expect(stop).toBeEnabled();
   await expect(feedback).toContainText('Could not confirm Stop.');
   await stop.press('Enter');
   await confirm.press('Enter');
   await expect(feedback).toContainText('Codex turn interrupted');
+  await expect(feedback).not.toContainText('Could not confirm Stop.');
   await expect(stop).toBeHidden();
   await expect(action).toBeEnabled();
   assert.deepEqual(interrupts().map(({ params }) => params), [{ threadId: 'thread-2', turnId: 'turn-2' }]);
