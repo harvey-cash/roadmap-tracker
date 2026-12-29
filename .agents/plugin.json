@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "roadmap-tracker-skills",
-  "version": "0.1.0",
-  "description": "Deliver approved GitHub issues through delegated implementation, independent review, and verified pull requests.",
+  "version": "0.2.0",
+  "description": "Manage Roadmap Tracker boards and deliver approved GitHub issues through delegated implementation, independent review, and verified pull requests.",
   "repository": "https://github.com/harvey-cash/roadmap-tracker",
   "license": "MIT"
 }
