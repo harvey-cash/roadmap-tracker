@@ -405,3 +405,51 @@ test('older foreground observations retain newer PR evidence without disabling s
   await page.clock.fastForward(15000);
   await expect(card).toContainText('Ready');
 });
+
+test('footer stays at the viewport bottom on short boards and follows long boards above the issue panel', async (t) => {
+  const { page, origin } = await fixture(t, 1);
+  const data = snapshot(1);
+  const [task] = data.roadmap.issues;
+  data.roadmap.issues = Array.from({ length: 10 }, (_, index) => ({
+    ...task, number: 20 + index, id: String(20 + index), path: new URL(board(20 + index)).pathname,
+    after: index ? [String(19 + index)] : [], closed: index < 2, status: index < 2 ? 'done' : 'todo',
+  }));
+  await page.route('**/snapshot?*', (route) => route.fulfill({ json: data }));
+  await page.goto(origin);
+  const footer = page.locator('#build');
+  const last = page.locator('[data-issue="29"]');
+  const fits = async () => {
+    const box = await footer.boundingBox();
+    const { height } = page.viewportSize();
+    assert.equal(Math.round(box.y + box.height), height);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollHeight), height);
+  };
+  for (const width of [320, 1280]) {
+    await page.setViewportSize({ width, height: 800 });
+    await page.locator('#filter-ready').click();
+    await expect(page.locator('.node:visible')).toHaveCount(1);
+    await fits();
+    await page.locator('#filter-active').click();
+    await expect(page.locator('.node:visible')).toHaveCount(0);
+    await fits();
+    await page.locator('#filter-active').click();
+    await page.locator('#history-toggle').click();
+    await page.locator('#wave-1').click();
+    await expect(page.locator('[data-issue="20"]')).toBeVisible();
+    await expect(footer).not.toBeInViewport();
+    await last.click();
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    const card = await last.boundingBox();
+    const box = await footer.boundingBox();
+    assert.ok(card.y + card.height <= box.y);
+    assert.ok(box.y + box.height <= (await page.locator('#info').boundingBox()).y + 1);
+    await page.keyboard.press('Escape');
+    await page.locator('#wave-1').click();
+    await page.locator('#history-toggle').click();
+  }
+  await page.locator('#roadmaps a').press('Delete');
+  await expect(page.locator('#empty-tabs')).toBeVisible();
+  await fits();
+  await page.setViewportSize({ width: 375, height: 650 });
+  await fits();
+});

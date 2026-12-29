@@ -45,7 +45,13 @@ button:disabled { color: var(--muted); cursor: default; }
   overflow: hidden;
   clip-path: inset(50%);
 }
-#tracker { max-width: 1440px; margin-inline: auto; }
+#tracker {
+  display: flex;
+  flex-direction: column;
+  min-height: 100dvh;
+  max-width: 1440px;
+  margin-inline: auto;
+}
 #content { container: board / inline-size; }
 #sync, .head, .count, .notice { color: var(--muted); font-size: 12px; }
 .head, #content > p { margin: 8px 12px; }
@@ -216,7 +222,7 @@ h1 { margin: 2px 0 0; color: var(--text); font-size: clamp(18px, 4vw, 22px); lin
 :root:has(#info:not([hidden])) {
   scroll-padding-block-end: var(--sheet-height);
 }
-body:has(#info:not([hidden])) { padding-bottom: var(--sheet-height); }
+#tracker:has(#info:not([hidden])) { padding-bottom: var(--sheet-height); }
 :root:has(#info.expanded:not([hidden])) { --sheet-height: 82dvh; }
 #info {
   position: fixed;
