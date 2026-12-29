@@ -41,6 +41,9 @@ const files = new Map([
 // Capture at startup so a later checkout cannot change the reported build.
 function runningBuild() {
   if (process.env.TRACKER_BUILD_SHA) return process.env.TRACKER_BUILD_SHA;
+  // git archive expands this placeholder only when packaging a commit.
+  const archived = '$Format:%H$';
+  if (/^[a-f0-9]{40}$/.test(archived)) return archived;
   try {
     if (require('node:fs').existsSync(join(__dirname, '.git')))
       return require('node:child_process').execFileSync('git', ['rev-parse', '--verify', 'HEAD'], {
@@ -585,7 +588,7 @@ function service({
       }
       if (url.pathname === '/roadmaps') {
         res.setHeader('Content-Type', 'application/json');
-        if (/^[a-f0-9]{7,40}$/i.test(buildSha)) res.setHeader('X-Tracker-Build', buildSha.slice(0, 7));
+        if (typeof buildSha === 'string' && /^[a-f0-9]{7,40}$/i.test(buildSha)) res.setHeader('X-Tracker-Build', buildSha.slice(0, 7));
         return res.end(JSON.stringify([...registry.keys()]));
       }
       if (url.pathname === '/repository-issues') {

@@ -48,7 +48,9 @@ test('tab shortcuts, dialog controls, direct links and reopening keep local cont
   const { page, origin } = await fixture(t);
   const links = page.locator('#roadmaps a');
   const current = page.locator('#roadmaps [aria-current]');
+  const manifest = page.waitForResponse(origin + '/roadmaps');
   await page.goto(origin);
+  assert.equal((await manifest).headers()['x-tracker-build'], 'abcdef1');
   await expect(page.locator('#build-sha')).toHaveText('abcdef1');
   await expect(page.locator('#build a')).toHaveAttribute('href', 'https://github.com/harvey-cash/roadmap-tracker');
   await page.locator('[data-issue="20"]').click();
@@ -93,12 +95,14 @@ test('tab shortcuts, dialog controls, direct links and reopening keep local cont
 });
 
 test('missing registrations and unavailable storage leave switching and reordering usable', async (t) => {
-  const { page, origin } = await fixture(t, 12, 'unknown');
+  const { page, origin } = await fixture(t, 12, 'invalid/build/path');
+  const manifest = page.waitForResponse(origin + '/roadmaps');
   await page.addInitScript(() => {
     if (!location.search) localStorage.setItem('roadmap-tracker:tabs:v1', JSON.stringify({ active: 'missing', open: ['missing', 'missing'] }));
   });
   await page.goto(origin);
   await expect(page.locator('#empty-tabs')).toBeVisible();
+  assert.equal((await manifest).headers()['x-tracker-build'], undefined);
   await expect(page.locator('#build-sha')).toHaveText('Unknown build');
   await page.addInitScript(() => {
     for (const name of ['localStorage', 'sessionStorage'])
