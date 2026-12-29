@@ -13,6 +13,7 @@ const { schedule } = require('./waves.mjs');
 const { authConfig, createGitHubAuth } = require('./github-auth.cjs');
 const { createPullRequestMerger, parseMergeRequest } = require('./pull-request-merge.cjs');
 
+const defaultCache = () => process.env.TRACKER_CACHE || resolve(__dirname, 'roadmap-cache');
 const cacheLimit = 12;
 const refreshLimit = 2;
 const maxBytes = 1024 * 1024;
@@ -118,7 +119,7 @@ function service({
   codex,
   codexRuntime,
   allowedRepositories = [],
-  cacheDir = process.env.TRACKER_CACHE || resolve(__dirname, 'roadmap-cache'),
+  cacheDir = defaultCache(),
   refreshInterval = refreshMs,
 } = {}) {
   const registry = loadRoadmaps(roadmaps);
@@ -663,7 +664,7 @@ if (require.main === module) {
     allowedRepositories: (process.env.TRACKER_ALLOWED_REPOSITORIES || '').trim().split(/\s+/).filter(Boolean),
     codex: readLauncherConfig(),
     host: process.env.TRACKER_HOST,
-    githubAuth: config ? createGitHubAuth(config) : undefined,
+    githubAuth: config ? createGitHubAuth(config, { sessionDir: defaultCache() }) : undefined,
     mergePullRequests: process.env.TRACKER_GITHUB_MERGE_ENABLED === '1',
   });
   Promise.resolve(server.listenTailscale?.()).then(() => server.listen(port, 'localhost')).catch((error) => {

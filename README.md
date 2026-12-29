@@ -175,10 +175,14 @@ continue to use the existing GitHub CLI identity.
    to the board can still have read-only authorization. GitHub branch rules
    apply to every merge.
 
-Sessions store the user token in server memory and end at sign-out, token
-expiration, or a tracker restart. The tracker requests a new login after
-GitHub rejects a revoked token. Leave the four variables unset to keep
-operator sign-in disabled.
+Sessions last up to 48 hours from sign-in, including across tracker restarts.
+The tracker renews expiring GitHub App tokens on demand. Without a refresh
+token, the session ends when the access token expires. Sign-out, revocation
+or changing the app credentials or origin requires signing in again.
+
+Keep the tracker cache private and persistent. It contains an owner-only
+encrypted session file (`github-sessions.enc`) keyed from the app secret.
+Leave the four variables unset to keep operator sign-in disabled.
 
 ### Optional server endpoint for merging pull requests
 
@@ -206,9 +210,10 @@ The result lists the merge and each cleanup action separately.
   the merged head. A fork requires separate merge authorization there.
 - Local cleanup requires an authorized Tailscale operator and an unambiguous
   launcher record for this issue and same-repository PR. The tracker checks
-  the registered worktree and preserves local changes, untracked files
-  (including ignored files) and commits outside the PR head's history.
-  It leaves the local branch in place.
+  the registered worktree and chat activity. Cleanup discards uncommitted
+  files and warns in the result for edits or untracked files. Ignored files
+  such as installed dependencies are removed quietly. Commits outside the
+  merged head's history prevent removal. The local branch stays in place.
 - The tracker archives the matching Codex chat, preserving the conversation.
 
 Use **Retry cleanup** in the result to retry unfinished actions without

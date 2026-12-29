@@ -13,7 +13,7 @@ let roadmap;
 let storageKey;
 const content = document.getElementById('content');
 const sync = document.getElementById('sync');
-const addMergeActions = createMergeActions(update, requestSettings);
+const addMergeActions = createMergeActions(update, requestSettings, showGitHubAuth);
 const labels = {
   todo: 'Not started',
   doing: 'In progress',
@@ -825,6 +825,8 @@ async function showRoadmaps() {
 
 refreshButton.onclick = () => {
   if (!tabs) return showRoadmaps();
+  // Even an unchanged snapshot can have new merge permissions.
+  if (selected && snapshot) render(snapshot, waveLimit);
   feed.refresh(true);
 };
 
@@ -863,11 +865,12 @@ async function showGitHubAuth() {
         state.unavailable ? 'authorization unavailable' : 'read-only on this repository';
       githubAuthStatus.textContent = 'GitHub · ' + state.login + ' · ' + status;
     } else githubAuthStatus.textContent = state.available ? 'GitHub · Signed out' : 'GitHub · Read-only';
+    if (!failed) return state;
   } catch {
     if (revision !== authRevision) return;
     githubAuthStatus.textContent = failed ? 'GitHub sign-in was unsuccessful.' : 'GitHub permissions unavailable.';
   }
-  if (failed && !settingsDialog.open) document.getElementById('open-settings').click();
+  if (failed && !settingsDialog.open) openSettings(false);
 }
 
 githubSignIn.addEventListener('click', async () => {
@@ -1182,7 +1185,8 @@ function showSettings(data, changedScope) {
   loadedSettings = data;
 }
 
-document.getElementById('open-settings').addEventListener('click', async () => {
+document.getElementById('open-settings').addEventListener('click', () => openSettings(true));
+async function openSettings(checkAuth) {
   loadedSettings = null;
   showCodexSettings(null);
   codexSettingsStatus.textContent = '';
@@ -1191,6 +1195,7 @@ document.getElementById('open-settings').addEventListener('click', async () => {
   settingsRoadmap.textContent = 'This roadmap';
   settingsStatus.textContent = 'Loading settings…';
   settingsDialog.showModal();
+  if (checkAuth) showGitHubAuth();
   setSettingsBusy(true);
   const codexLoading = loadCodexSettings();
   try {
@@ -1203,7 +1208,7 @@ document.getElementById('open-settings').addEventListener('click', async () => {
     setSettingsBusy(false);
     closeSettings.focus();
   }
-});
+}
 closeSettings.addEventListener('click', () => settingsDialog.close());
 settingsDialog.addEventListener('cancel', (event) => {
   if (settingsBusy) event.preventDefault();

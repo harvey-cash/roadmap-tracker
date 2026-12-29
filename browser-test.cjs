@@ -1145,7 +1145,15 @@ test('issue details confirm an exact green pull request and refresh after a merg
   assert.equal((await denied).status(), 403);
   assert.equal(await anonymous.getByRole('button', { name: /^Merge PR/ }).count(), 0);
   assert.deepEqual(previews, []);
+  const firstRow = anonymous.locator('.pr').first();
+  await expect(firstRow).toContainText('Check GitHub sign-in');
+  await anonymous.context().addCookies([{ name: 'fixture-auth', value: 'ok', url: origin }]);
+  await anonymous.route('**/pull-request-merges/preview', (route) =>
+    route.fulfill({ status: 503, json: { code: 'github_unavailable' } }), { times: 1 });
+  await firstRow.getByRole('button', { name: 'Retry merge check' }).click();
+  await expect(firstRow.getByRole('button', { name: /^Merge PR/ })).toBeVisible();
   await anonymous.close();
+  previews.length = 0;
 
   await page.context().addCookies([{ name: 'fixture-auth', value: 'ok', url: origin }]);
   await page.goto(origin);
