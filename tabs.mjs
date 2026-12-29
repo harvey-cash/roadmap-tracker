@@ -51,7 +51,8 @@ export function createTabs(registered, requested, change, register) {
   function badge(node, url) {
     const { needs, stale } = badges.get(url) ?? {};
     const unknown = needs === undefined;
-    node.textContent = unknown ? '…' : stale ? needs + '?' : needs || '';
+    node.hidden = needs === 0;
+    node.textContent = unknown ? '…' : node.hidden ? '' : needs + (stale ? '?' : '');
     node.className = needs ? 'badge amber' : 'badge';
     node.title = unknown ? 'Attention count unavailable' :
       (stale ? 'Saved count · ' : '') + needs + ' need your attention';
