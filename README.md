@@ -133,9 +133,16 @@ settings.
 - `TRACKER_ALLOWED_REPOSITORIES` is a whitespace-separated list of
   `OWNER/REPO` names whose issue data may be shared with the tracker audience.
 - `TRACKER_GH` overrides the path to `gh`.
-- `TRACKER_BUILD_SHA` supplies the deployed commit (7–40 hex digits) for
-  the footer. Without it the server reads the checkout's HEAD at startup
-  and falls back to an unknown build when Git metadata is unavailable.
+- The footer shows the first seven hex digits of the running commit.
+  The server captures the revision at startup from `TRACKER_BUILD_SHA`
+  (7–40 hex digits), a Git archive, or the checkout's HEAD, in that order.
+  Missing or invalid build metadata displays **Unknown build**.
+
+For archive deployments, resolve the desired commit once and stage it with
+`git archive --output=source.tar "$revision"`. Pass a commit ID so Git embeds
+its SHA in the server through `export-subst`. Each extracted version carries
+its own revision, including when you roll back. For other packaging tools,
+set `TRACKER_BUILD_SHA` from the exact staged commit when starting that version.
 
 On a Linux host with systemd, use the [example user service](deploy/roadmap-tracker.service).
 
