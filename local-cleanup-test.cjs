@@ -44,6 +44,7 @@ function fixture(t, customize = () => {}) {
         if (method === 'thread/list') return { data: [thread] };
         if (thread.missing || (thread.archived && method === 'thread/archive'))
           throw Object.assign(Error('Unavailable'), { code: -32600 });
+        if (method === 'thread/read' && thread.readFailed) throw Error('Unavailable');
         if (method === 'thread/read') return { thread };
         if (thread.unavailable) throw Error('Unavailable');
         return {};
@@ -89,7 +90,7 @@ test('preserves dirty, untracked, ignored and locally committed work', async (t)
   git('commit', '-qam', 'Unmerged work');
   assert.match((await cleanup(previous)).worktree.message, /local commits/);
   assert.equal(existsSync(worktree), true);
-  assert.equal(requests.length, 2);
+  assert.equal(requests.filter(([method]) => method === 'thread/archive').length, 1);
 });
 
 test('rejects mismatched run identities and ambiguous chat associations', async (t) => {
@@ -116,16 +117,40 @@ test('does not follow an unregistered path or archive a mismatched chat', async 
   assert.equal(requests.length, 1);
 });
 
-test('waits for active Desktop follow-ups before either cleanup action', async (t) => {
+test('defers worktree removal after failed activity checks and active Desktop follow-ups', async (t) => {
   const { cleanup, worktree, thread, requests } = fixture(t);
+  thread.readFailed = true;
+  const failed = await cleanup();
+  assert.equal(failed.chat.retryable, true);
+  assert.equal(failed.worktree.retryable, true);
+  assert.equal(existsSync(worktree), true);
+  thread.readFailed = false;
   thread.status.type = 'active';
-  const outcome = await cleanup();
+  const outcome = await cleanup(failed);
   assert.equal(outcome.chat.retryable, true);
   assert.equal(outcome.worktree.retryable, true);
   assert.equal(existsSync(worktree), true);
-  assert.equal(requests.length, 1);
+  assert.equal(requests.length, 2);
   thread.status.type = 'idle';
   assert.equal((await cleanup(outcome)).worktree.message, 'Removed.');
+});
+
+test('rechecks a reopened chat before worktree retry without archiving twice', async (t) => {
+  const { cleanup, worktree, thread, requests } = fixture(t);
+  const path = join(worktree, 'untracked');
+  writeFileSync(path, 'local edits');
+  const first = await cleanup();
+  assert.equal(first.chat.message, 'Archived.');
+  assert.equal(first.worktree.retryable, true);
+  rmSync(path);
+  thread.status.type = 'active';
+  const second = await cleanup(first);
+  assert.deepEqual(second.chat, first.chat);
+  assert.equal(second.worktree.retryable, true);
+  assert.equal(existsSync(worktree), true);
+  thread.status.type = 'idle';
+  assert.equal((await cleanup(second)).worktree.message, 'Removed.');
+  assert.deepEqual(requests.map(([method]) => method), ['thread/read', 'thread/archive', 'thread/read', 'thread/read']);
 });
 
 test('handles missing and already archived chats without losing the conversation', async (t) => {

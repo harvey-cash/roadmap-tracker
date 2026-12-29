@@ -27,9 +27,9 @@ async function cleanBranch(request, auth, req, authorization, { source, branch, 
   const repo = parseRepositoryUrl('https://github.com/' + source.nameWithOwner);
   if (!repo || !branch || typeof source.id !== 'string' || !source.id) return done('Skipped an unverified branch.');
   if (!sameRepository) {
-    const fork = await auth.authorizeMerge(req, repo.repository);
-    if (!fork || fork.userId !== authorization.userId || fork.token !== authorization.token)
-      return done('Skipped a fork without operator access.');
+    const access = await auth.forkAccess(req, repo.repository, authorization);
+    if (access === 'denied') return done('Skipped a fork without operator access.');
+    if (access !== 'allowed') return failed('Could not verify operator access to the fork.');
   }
   const signal = AbortSignal.timeout(10000);
   const headers = {

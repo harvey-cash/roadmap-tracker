@@ -1476,7 +1476,7 @@ test('GitHub App user OAuth binds merge authorization to the browser, approved a
     TRACKER_GITHUB_AUTH_CLIENT_ID: 'fixture-app',
     TRACKER_GITHUB_AUTH_CLIENT_SECRET: 'fixture-secret',
     TRACKER_GITHUB_AUTH_ORIGIN: origin,
-    TRACKER_GITHUB_AUTH_OPERATORS: '{"example/demo":[42],"example/other":[51]}',
+    TRACKER_GITHUB_AUTH_OPERATORS: '{"example/demo":[42],"example/other":[51],"fork/demo":[42]}',
   });
   const appUserToken = 'ghu_example_fixture';
   const otherUserToken = 'ghu_other_fixture';
@@ -1484,6 +1484,7 @@ test('GitHub App user OAuth binds merge authorization to the browser, approved a
   let contents = 'write';
   let push = true;
   let revoked = false;
+  let forkUnavailable = true;
   let exchange;
   let pausedExchange;
   let requests = 0;
@@ -1523,7 +1524,13 @@ test('GitHub App user OAuth binds merge authorization to the browser, approved a
           account: { login: 'example' },
           permissions: { contents },
           suspended_at: null,
+        }, {
+          id: 91, account: { login: 'fork' }, permissions: { contents }, suspended_at: null,
         }] });
+      }
+      if (path === '/user/installations/91/repositories') {
+        if (forkUnavailable) return Response.json({}, { status: 503 });
+        return Response.json({ repositories: [{ full_name: 'fork/demo', permissions: { push }, archived: false }] });
       }
       assert.equal(path, '/user/installations/90/repositories');
       return Response.json({ repositories: [
@@ -1665,6 +1672,42 @@ test('GitHub App user OAuth binds merge authorization to the browser, approved a
     status: 'merged', pullRequest: mergeDestination.pullRequest, head: mergeHead, mergeCommit,
   });
   assert.equal(writes, 1);
+
+  // A configured fork can temporarily fail permission lookup after a confirmed merge.
+  const { createPullRequestMerger, parseMergeRequest } = require('./pull-request-merge.cjs');
+  const fork = { id: 'fork-id', nameWithOwner: 'fork/demo', defaultBranchRef: { name: 'main' } };
+  const fixture = mergeFixture();
+  Object.assign(fixture.candidate, { headRefName: 'task', headRepository: fork });
+  const attempts = [];
+  const merger = createPullRequestMerger(auth, async (url, options) => {
+    if (url === mergeApi) {
+      attempts.push('merge');
+      return Response.json({ merged: true, sha: mergeCommit });
+    }
+    if (url.endsWith('/repos/fork/demo/branches/task'))
+      return Response.json({ name: 'task', protected: false, commit: { sha: mergeHead } });
+    const { query, variables } = JSON.parse(options.body);
+    if (query.includes('updateRefs')) {
+      attempts.push(variables.input);
+      return Response.json({ data: { updateRefs: {} } });
+    }
+    return Response.json({ data: {
+      repository: fixture.repository, node: { ...fork, ref: { target: { oid: mergeHead } } },
+    } });
+  });
+  const [, partial] = await merger.merge(mergeRequest, parseMergeRequest({ ...mergeDestination, cleanup: true }));
+  assert.match(partial.cleanup.branch, /Could not verify/);
+  assert.deepEqual(attempts, ['merge']);
+  forkUnavailable = false;
+  const [, retry] = await merger.retry(mergeRequest, { cleanupId: partial.cleanupId });
+  assert.equal(retry.cleanup.branch, 'Deleted.');
+  assert.deepEqual(attempts, ['merge', {
+    repositoryId: fork.id,
+    refUpdates: [{ name: 'refs/heads/task', beforeOid: mergeHead, afterOid: '0'.repeat(40) }],
+  }]);
+
+  const approved = await auth.authorizeMerge(mergeRequest, 'example/demo');
+  assert.equal(await auth.forkAccess(mergeRequest, 'example/unlisted', approved), 'denied');
   assert.equal(await auth.authorizeMerge(mergeRequest, 'example/unlisted'), null);
   assert.equal(await auth.authorizeMerge({ ...mergeRequest, method: 'GET' }, 'example/demo'), null);
   assert.equal(await auth.authorizeMerge({ ...mergeRequest, headers: {
@@ -1695,6 +1738,7 @@ test('GitHub App user OAuth binds merge authorization to the browser, approved a
   assert.equal(writes, 1);
   assert.equal(await auth.authorizeMerge(mergeRequest, 'example/demo'), null);
 
+  assert.equal(await auth.forkAccess(mergeRequest, 'fork/demo', approved), 'unavailable');
   const expired = await login();
   clock += 121000;
   assert.equal((await (await getStatus(expired)).json()).login, null);
@@ -1873,6 +1917,7 @@ test('cleanup skips unsafe refs while retrying independent local actions without
   const branch = { name: 'task', protected: false, commit: { sha: mergeHead } };
   let deletions = 0;
   const merger = createPullRequestMerger({
+    forkAccess: async () => 'denied',
     authorizeMerge: async (_, repo) => repo === 'example/demo' && { userId: 1, token: 'session-fixture' },
     isCurrentMergeSession: () => true,
   }, async (url, options) => {
