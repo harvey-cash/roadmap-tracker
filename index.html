@@ -160,7 +160,10 @@
               <p id="cleanup-help">Delete the remote branch, archive the Codex chat and remove the managed worktree, including uncommitted and ignored files.</p>
             </div>
           </div>
-          <p id="merge-error" class="warning" role="alert" tabindex="-1"></p>
+          <div class="merge-feedback">
+            <p id="merge-error" role="alert" tabindex="-1"></p>
+            <p class="warning" role="status">Cleanup on · Uncommitted and ignored worktree files will be deleted.</p>
+          </div>
           <div class="roadmap-actions">
             <button type="button" class="close" id="cancel-merge" autofocus>Cancel</button>
             <button type="submit" class="close" id="confirm-merge">Confirm merge</button>

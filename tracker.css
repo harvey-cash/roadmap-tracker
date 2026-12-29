@@ -443,13 +443,16 @@ button[aria-busy='true']::before {
   accent-color: var(--accent);
 }
 #cleanup-help { margin: 0 0 0 28px; font-size: 13px; }
-#merge-error {
+.merge-feedback {
   flex: none;
   height: 3lh;
   overflow-y: auto;
   margin: 10px 0 0;
   font-size: 13px;
 }
+.merge-feedback p { margin: 0; }
+.merge-feedback .warning { display: none; }
+#merge-form:has(#merge-cleanup:checked) #merge-error:empty + .warning { display: block; }
 #merge-form .roadmap-actions {
   border-top: 1px solid var(--border);
   padding-top: 14px;
@@ -461,7 +464,7 @@ button[aria-busy='true']::before {
   #merge-form dd + dt { margin-top: 6px; }
   #merge-form .roadmap-actions { display: grid; grid-template-columns: 2fr 3fr; }
   #merge-form button { padding-inline: 4px; width: 100%; }
-  #merge-error { height: 4lh; }
+  .merge-feedback { height: 4lh; }
 }
 
 #roadmap-url,

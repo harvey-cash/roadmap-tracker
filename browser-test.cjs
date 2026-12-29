@@ -1412,9 +1412,23 @@ test('issue details confirm an exact green pull request and refresh after a merg
 
   await selected.click();
   await expect(cleanup).toBeChecked();
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ width: 568, height: 320 });
+  const reminder = dialog.getByText(/Cleanup on.*Uncommitted and ignored/);
+  await expect(dialog.locator('#cleanup-help')).not.toBeInViewport();
+  await expect(reminder).toBeInViewport({ ratio: 1 });
+  const bounds = await confirm.boundingBox();
+  await cleanup.uncheck();
+  await expect(reminder).toBeHidden();
+  assert.deepEqual(await confirm.boundingBox(), bounds);
+  await cleanup.check();
+  await expect(reminder).toBeInViewport({ ratio: 1 });
   squashMergeAllowed = false;
   await confirm.click();
   await expect(dialog.getByRole('alert')).toHaveText(/Squash and merge.*Settings → Pull requests/);
+  await expect(reminder).toBeHidden();
+  assert.deepEqual(await confirm.boundingBox(), bounds);
+  await page.setViewportSize(viewport);
   await expect(confirm).toBeDisabled();
   assert.deepEqual(mutations, []);
   await dialog.getByRole('button', { name: 'Cancel' }).click();
