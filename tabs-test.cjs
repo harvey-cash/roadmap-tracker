@@ -167,12 +167,12 @@ test('foreground switches cancel slow work, rotate background reads and preserve
   await expect(page.locator('#sync')).toContainText('Access denied');
   await expect(page.locator('#sync')).toContainText('Saved snapshot');
   mode = 'offline';
-  await page.locator('#retry').click();
+  await page.locator('#refresh').click();
   await expect(page.locator('#sync')).toContainText('Tracker unavailable');
   await expect(page.locator('h1:visible')).toHaveText('Board 2');
   mode = 'normal';
-  await page.locator('#retry').click();
-  await expect(page.locator('#retry')).toBeHidden();
+  await page.locator('#refresh').click();
+  await expect(page.locator('#sync')).toContainText('Last sync');
 });
 
 test('settings show permissions for the active board and recover from rejected GitHub sign-in', async (t) => {

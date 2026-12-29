@@ -80,7 +80,9 @@ beside **Blocked by** flags active blockers. This display leaves the dependency
 schedule intact. Cards return to their scheduled position when they leave
 **In progress**.
 
-Pages refresh roughly once a minute. The server coalesces duplicate refreshes
+Pages refresh roughly once a minute. Reload the page or select **Refresh**
+beside the sync status to check the selected roadmap immediately. If the read
+fails, select **Refresh** to try again. The server coalesces duplicate refreshes
 and allows two concurrent GitHub reads. Each read has a 40-second deadline and
 a limit of 200 children, 2,000 dependency edges and 50 GitHub calls. It retains
 the last complete snapshot when GitHub is unavailable.

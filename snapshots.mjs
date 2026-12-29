@@ -38,7 +38,7 @@ export function snapshots(show, badge) {
     publish(url, entry);
   }
 
-  async function read(url) {
+  async function read(url, force = false) {
     const background = url !== active;
     const controller = new AbortController();
     pending.set(url, controller);
@@ -50,6 +50,7 @@ export function snapshots(show, badge) {
     let data;
     try {
       const response = await fetch('/snapshot?' + query, {
+        headers: force ? { 'X-Tracker-Refresh': '1' } : undefined,
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(background ? 10000 : 45000)]),
       });
       if ([401, 403].includes(response.status)) data = { warning: 'Access denied · Check permissions in Settings' };
@@ -82,14 +83,15 @@ export function snapshots(show, badge) {
     pending.delete(url);
   }
 
-  function refresh() {
+  function refresh(force = false) {
     if (!active) return;
     clearTimeout(timer);
     cancel(active);
-    read(active);
+    if (force) show({ ...cache.get(active), warning: '', refreshing: true });
+    read(active, force);
   }
 
-  function select(url, tabs) {
+  function select(url, tabs, force = false) {
     open = tabs;
     for (const key of pending.keys())
       if (!tabs.includes(key) || (key === url && active !== url)) cancel(key);
@@ -100,7 +102,7 @@ export function snapshots(show, badge) {
     if (!active) return;
     const saved = cache.get(active);
     if (saved) publish(active, saved);
-    refresh();
+    refresh(force);
   }
 
   // A fixed tick bounds traffic independently of the number of open boards.
