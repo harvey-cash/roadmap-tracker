@@ -133,7 +133,7 @@ function icon(parent, key) {
 
 const contexts = new Map();
 const filters = { needs: 'Needs you', ready: 'Ready', active: 'Active' };
-let selected, expanded, openedWaves, filter, scrollPosition;
+let selected, expanded, openedWaves, historyOpen, filter, scrollPosition;
 
 function restoreBoard() {
   observer?.disconnect();
@@ -147,13 +147,14 @@ function restoreBoard() {
   selected = typeof state?.selected === 'string' ? state.selected : null;
   expanded = state?.expanded === true;
   filter = Object.hasOwn(filters, state?.filter) ? state.filter : null;
+  historyOpen = state?.historyOpen === true;
   openedWaves = new Set(Array.isArray(state?.opened) ? state.opened.filter(Number.isInteger) : []);
   scrollPosition = state?.y;
 }
 
 function save() {
   if (!storageKey || !content.querySelector('#plot')) return;
-  const state = { selected, expanded, filter, opened: [...openedWaves], y: scrollY };
+  const state = { selected, expanded, filter, historyOpen, opened: [...openedWaves], y: scrollY };
   contexts.set(storageKey, state);
   try {
     sessionStorage.setItem(storageKey, JSON.stringify(state));
@@ -236,18 +237,24 @@ function render(snapshot, waveLimit) {
     const count = element('b', button);
     button.onclick = () => {
       filter = filter === type ? null : type;
-      updateCounters();
+      applyFilter();
+      layout();
       save();
     };
     buttons.set(type, { button, count });
   }
-  function updateCounters() {
+  const noResults = element('p', content, 'no-results', 'No matching issues.');
+  noResults.setAttribute('role', 'status');
+  function applyFilter() {
     for (const [type, { button, count }] of buttons) {
       button.setAttribute('aria-pressed', String(type === filter));
       count.textContent = all.filter((issue) => issue.presentation[type]).length;
     }
-    for (const issue of all)
-      issue.outer.classList.toggle('dim', !!filter && !issue.presentation[filter]);
+    rows.classList.toggle('filtered', !!filter);
+    for (const issue of all) issue.outer.hidden = !!filter && !issue.presentation[filter];
+    noResults.hidden = !filter || all.some((issue) => !issue.outer.hidden);
+    if (byId.get(hovered)?.outer.hidden) hovered = null;
+    if (byId.get(selected)?.outer.hidden) choose(null, true);
   }
   if (!all.length) element('p', content, 'notice', 'No sub-issues on GitHub.');
   else if (all.every((issue) => issue.closed)) element('p', content, 'notice', 'All issues closed.');
@@ -296,15 +303,38 @@ function render(snapshot, waveLimit) {
   }
 
   const currentWaveIndex = waves.indexOf(current);
+  const past = current ? waves.slice(0, currentWaveIndex) : waves;
+  let historyPanel, historyButton;
+  function showHistory(open) {
+    historyOpen = open;
+    historyPanel.hidden = !open;
+    historyButton.setAttribute('aria-expanded', String(open));
+  }
+  if (past.length > 1) {
+    historyButton = element('button', rows, 'history-toggle', past.length + ' completed waves');
+    historyButton.id = 'history-toggle';
+    historyPanel = element('div', rows, 'history-panel');
+    historyPanel.id = 'completed-waves';
+    historyButton.setAttribute('aria-controls', historyPanel.id);
+    showHistory(historyOpen || past.some(({ cards }) => cards.some((issue) => issue.id === selected)));
+    historyButton.onclick = () => {
+      if (selected && historyPanel.contains(byId.get(selected)?.btn)) choose(null, true);
+      showHistory(!historyOpen);
+      layout();
+      save();
+    };
+  }
+
   function makeRow(group) {
     const { cards, wave, releases, remaining } = group;
     let divider;
     if (group === current) divider = 'Current wave';
     else if (currentWaveIndex >= 0 && group === waves[currentWaveIndex + 1]) divider = 'Future waves';
     else if (group === waves[0]) divider = 'Past waves';
-    if (divider) element('h2', rows, 'wave-divider', divider);
+    const parent = historyPanel && past.includes(group) ? historyPanel : rows;
+    if (divider) element('h2', parent, 'wave-divider', divider);
 
-    const row = element('div', rows, 'r');
+    const row = element('div', parent, 'r');
     row.dataset.wave = wave || 'unscheduled';
     const title = element('h2', row, 'wave');
     const complete = wave && isWaveComplete(cards);
@@ -402,7 +432,10 @@ function render(snapshot, waveLimit) {
       const reason = element('span', btn, 'reason');
       issue.updateStatus = () => {
         const state = issue.presentation = attention(issue);
-        status.className = 'state ' + (state.needs ? 'needs' : state.ready ? 'ready ready-tag' : state.active ? 'active' : '');
+        const category = Object.keys(filters).find((type) => state[type]);
+        btn.dataset.state = category ?? issue.status;
+        status.className = 'state ' + (category ?? '');
+        status.classList.toggle('ready-tag', state.ready);
         status.textContent = state.label;
         reason.textContent = state.reasons.filter((text) => !indicators.some(([, title]) => title === text)).join(' · ');
         btn.setAttribute('aria-label', [
@@ -475,10 +508,11 @@ function render(snapshot, waveLimit) {
       makeRow({ releases: [], remaining: held.slice(i, i + waveLimit) });
   }
 
-  updateCounters();
+  applyFilter();
   window.addEventListener('attentionchange', () => {
     for (const issue of all) issue.updateStatus();
-    updateCounters();
+    applyFilter();
+    layout();
     if (selected) showStatus(byId.get(selected));
   }, { signal });
 
@@ -516,7 +550,13 @@ function render(snapshot, waveLimit) {
         const jump = element('button', ref, '', name(item));
         jump.setAttribute('aria-label', 'Show ' + name(item) + ' on board');
         jump.onclick = () => {
+          if (item.outer.hidden) {
+            filter = null;
+            applyFilter();
+          }
+          if (historyPanel?.contains(item.btn)) showHistory(true);
           if (item.disclosure?.getAttribute('aria-expanded') === 'false') item.disclosure.click();
+          else layout();
           choose(id, true);
         };
       }
