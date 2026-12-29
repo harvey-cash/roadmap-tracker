@@ -581,7 +581,7 @@ body:has(dialog:modal) #merge-status :is(button, circle) { animation-play-state:
 #merge-status:is(:hover, :focus-within) button { opacity: 1 !important; }
 @media (prefers-reduced-motion: reduce) {
   #merge-status button { animation-timing-function: step-end; }
-  #merge-status svg:last-child { display: none; }
+  #merge-status svg:last-child { visibility: hidden; }
 }
 
 .roadmap-bar:has(~ #merge-results .check-cleanup) #open-merges { color: var(--warning); }

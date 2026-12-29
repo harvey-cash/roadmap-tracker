@@ -1432,6 +1432,16 @@ test('issue details confirm an exact green pull request and refresh after a merg
   }
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await expect(ring).toBeHidden();
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await expect(ring).toBeVisible();
+  const drift = await toast.evaluate((node) => {
+    const timer = node.getAnimations()[0];
+    const countdown = node.querySelector('circle').getAnimations()[0];
+    return Math.abs(timer.currentTime - countdown.currentTime);
+  });
+  assert.ok(drift < 1, 'Changing motion preferences keeps the countdown in sync with expiry');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await expect(ring).toBeHidden();
   await toast.evaluate((node) => { node.getAnimations()[0].playbackRate = 10; });
   await expect(toast).toContainText('PR #50 was already merged.', { timeout: 8000 });
   await expect(toast).toHaveCSS('animation-timing-function', 'steps(1)');
