@@ -21,7 +21,7 @@ function snapshot(n, reviewRequired = false) {
   };
 }
 
-async function fixture(t, size = 3, buildSha = 'abcdef123456') {
+async function fixture(t, size = 3, buildSha = 'abcdef123456', hasTouch = false) {
   const cacheDir = await mkdtemp(join(tmpdir(), 'tabs-'));
   t.after(() => rm(cacheDir, { recursive: true, force: true }));
   const server = service({
@@ -32,7 +32,7 @@ async function fixture(t, size = 3, buildSha = 'abcdef123456') {
   t.after(() => server.close());
   const browser = await chromium.launch();
   t.after(() => browser.close());
-  const page = await browser.newPage({ viewport: { width: 320, height: 720 }, reducedMotion: 'reduce' });
+  const page = await browser.newPage({ hasTouch, viewport: { width: 320, height: 720 }, reducedMotion: 'reduce' });
   page.setDefaultTimeout(5000);
   await page.route('**/snapshot?*', (route) => {
     const url = new URL(route.request().url()).searchParams.get('roadmap');
@@ -94,6 +94,125 @@ test('tab shortcuts, dialog controls, direct links and reopening keep local cont
   await expect(current).toHaveAttribute('data-board', board(1));
 });
 
+test('desktop tab actions target the chosen board and preserve the active board across reload', async (t) => {
+  const { page, origin } = await fixture(t, 4);
+  await page.setViewportSize({ width: 1024, height: 720 });
+  await page.goto(origin);
+  const links = page.locator('#roadmaps a');
+  const current = page.locator('#roadmaps [aria-current]');
+  const menu = page.getByRole('menu');
+  const item = (name) => menu.getByRole('menuitem', { name });
+  const second = links.nth(1);
+  await page.locator('[data-issue="20"]').click();
+  await second.click({ button: 'right' });
+  await expect(menu).toHaveAccessibleName('example/studio #2');
+  await expect(item('Rename')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(menu).toBeHidden();
+  await expect(second).toBeFocused();
+  await expect(page.locator('#info')).toBeVisible();
+  await second.press('Shift+F10');
+  await page.locator('#build-sha').click();
+  await expect(menu).toBeHidden();
+  await expect(second).toBeFocused();
+  await second.press('ContextMenu');
+  await item('Rename').click();
+  await page.keyboard.press('Escape');
+  await expect(second).toBeFocused();
+  await second.press('Shift+F10');
+  await page.keyboard.press('Enter');
+  const name = 'A'.repeat(60);
+  await page.locator('#tab-name').fill(name);
+  await page.keyboard.press('Enter');
+  await expect(second).toBeFocused();
+  await second.click({ button: 'right' });
+  await page.keyboard.press('ArrowDown');
+  await expect(item('Move left')).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(links.first()).toBeFocused();
+  await expect(links.first()).toContainText(name);
+  await links.first().press('Shift+F10');
+  await expect(item('Move left')).toBeDisabled();
+  await item('Move right').click();
+  await expect(second).toContainText(name);
+  await links.last().click({ button: 'right' });
+  await expect(item('Move right')).toBeDisabled();
+  await item('Close').click();
+  await page.getByRole('button', { name: 'Close example/studio #3' }).click();
+  await expect(current).toHaveAttribute('data-board', board(1));
+  await expect(page.locator('#info')).toBeVisible();
+  await expect(links).toHaveCount(2);
+  await second.press('Shift+ArrowLeft');
+  await page.reload();
+  await expect(links).toHaveCount(2);
+  await expect(current).toHaveAttribute('data-board', board(1));
+  await expect(links.first()).toContainText(name);
+  assert.ok(await links.first().locator('span').first().evaluate((label) => label.scrollWidth > label.clientWidth));
+  await page.getByRole('button', { name: 'Close ' + name }).click();
+  await page.getByRole('button', { name: 'Close example/studio #1' }).click();
+  await expect(page.locator('#manage-tabs')).toBeFocused();
+  await expect(page.locator('#empty-tabs')).toBeVisible();
+  await page.locator('#reopen').click();
+  await page.getByRole('button', { name: name + ' Reopen' }).click();
+  await expect(current).toContainText(name);
+});
+
+test('tab controls adapt in an open manager and keep the full focused tab in view', async (t) => {
+  const { page, origin } = await fixture(t, 12);
+  const desktop = { width: 960, height: 720 };
+  await page.setViewportSize(desktop);
+  await page.goto(origin);
+  const strip = page.locator('#roadmaps');
+  const last = strip.locator('a').last();
+  // Exercise the strip's tightest layout with all status cues present.
+  assert.ok(await strip.locator('a').first().evaluate((tab) => {
+    tab.querySelector('.tab-number').textContent = '#12345';
+    tab.querySelector('.codex-working').hidden = false;
+    const badge = tab.querySelector('.badge');
+    badge.hidden = false;
+    badge.classList.add('amber');
+    badge.textContent = '123?';
+    return badge.getBoundingClientRect().right < tab.nextElementSibling.getBoundingClientRect().left;
+  }));
+  await strip.locator('a').first().press('End');
+  await expect(strip.getByRole('button').last()).toBeInViewport({ ratio: 1 });
+  await last.press('Shift+F10');
+  await strip.evaluate((nav) => { nav.scrollLeft = 0; });
+  await page.keyboard.press('Escape');
+  await expect(last).toBeFocused();
+  await expect(strip.getByRole('button').last()).toBeInViewport({ ratio: 1 });
+  await last.press('Shift+F10');
+  await page.setViewportSize({ width: 375, height: 720 });
+  await expect(page.getByRole('menu')).toBeHidden();
+  await expect(last).toBeFocused();
+  await expect(strip.getByRole('button')).toHaveCount(0);
+  await page.locator('#manage-tabs').click();
+  const list = page.locator('#tab-list');
+  await expect(list.locator('.tab-actions button')).toHaveCount(4);
+  await page.setViewportSize(desktop);
+  await expect(list.locator('button')).toHaveCount(12);
+  await expect(page.locator('#close-tabs')).toBeFocused();
+  await page.setViewportSize({ width: 375, height: 720 });
+  await list.getByRole('button', { name: 'Close tab' }).click();
+  await page.setViewportSize(desktop);
+  await list.getByRole('button', { name: /#1 Reopen/ }).click();
+  await expect(last).toHaveAttribute('aria-current', 'page');
+  await expect(strip.getByRole('button').last()).toBeInViewport({ ratio: 1 });
+});
+
+test('wide touch screens keep tap targets for per-tab management', async (t) => {
+  const { page, origin } = await fixture(t, 2, undefined, true);
+  await page.setViewportSize({ width: 1024, height: 720 });
+  await page.goto(origin);
+  await page.locator('#manage-tabs').tap();
+  await page.getByRole('button', { name: 'Manage example/studio #2' }).tap();
+  await page.getByRole('button', { name: 'Rename' }).tap();
+  await page.locator('#tab-name').fill('Tablet');
+  await page.getByRole('button', { name: 'Save name' }).tap();
+  await page.getByRole('button', { name: '← Left' }).tap();
+  await expect(page.locator('#roadmaps a').first()).toContainText('Tablet');
+});
+
 test('missing registrations and unavailable storage leave switching and reordering usable', async (t) => {
   const { page, origin } = await fixture(t, 12, 'invalid/build/path');
   const manifest = page.waitForResponse(origin + '/roadmaps');
@@ -112,11 +231,20 @@ test('missing registrations and unavailable storage leave switching and reorderi
   const tabs = page.locator('#roadmaps a');
   await expect(tabs).toHaveCount(12);
   const visible = await tabs.last().evaluate((tab) =>
-    tab.getBoundingClientRect().right <= tab.parentElement.getBoundingClientRect().right + 1);
+    tab.parentElement.getBoundingClientRect().right <= tab.closest('nav').getBoundingClientRect().right + 1);
   assert.ok(visible);
   await page.setViewportSize({ width: 1280, height: 720 });
   await tabs.first().press('Home');
-  await tabs.first().dragTo(tabs.nth(1));
+  const first = await tabs.first().boundingBox();
+  const second = await tabs.nth(1).boundingBox();
+  await page.mouse.move(first.x + 10, first.y + 10);
+  await page.mouse.down();
+  await page.mouse.move(second.x + 20, second.y + 10, { steps: 8 });
+  const marker = page.locator('#roadmaps [data-drop]');
+  await expect(marker).toHaveAttribute('data-drop', 'after');
+  await expect(marker.locator('a')).toHaveAttribute('data-board', board(2));
+  await page.mouse.up();
+  await expect(marker).toHaveCount(0);
   await expect(tabs.first()).toHaveAttribute('data-board', board(2));
   await tabs.first().click();
   await expect(page.locator('h1:visible')).toHaveText('Board 2');

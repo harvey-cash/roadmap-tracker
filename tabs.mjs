@@ -34,6 +34,8 @@ function button(parent, text, action) {
 
 export function createTabs(registered, requested, change, register) {
   const nav = get('roadmaps');
+  const menu = get('tab-menu');
+  const touchLayout = matchMedia('(max-width: 560px), (any-pointer: coarse)');
   const manager = get('tab-dialog');
   const list = get('tab-list');
   const rename = get('rename-dialog');
@@ -43,9 +45,10 @@ export function createTabs(registered, requested, change, register) {
   let active = initial;
   let editing;
   let dragged;
+  let menuTarget;
   const badges = new Map();
   const title = (url) => names.get(url) || roadmapLabel(url);
-  const tab = (url) => nav.children[open.indexOf(url)];
+  const tab = (url) => nav.children[open.indexOf(url)]?.firstElementChild;
   const boardUrl = (url) => url ? '/?' + new URLSearchParams({ roadmap: url }) : '/';
 
   function badge(node, url) {
@@ -90,9 +93,23 @@ export function createTabs(registered, requested, change, register) {
     } catch {
       // Keep session state in memory.
     }
+    dismissMenu();
+    dragged = null;
     nav.replaceChildren();
     for (const url of open) {
+      const group = document.createElement('div');
+      group.className = 'roadmap-tab';
       const item = document.createElement('a');
+      item.setAttribute('aria-haspopup', 'menu');
+      group.append(item);
+      const remove = button(group, '×', () => close(url));
+      remove.hidden = touchLayout.matches;
+      remove.title = 'Close ' + title(url);
+      remove.setAttribute('aria-label', remove.title);
+      group.addEventListener('contextmenu', (event) => {
+        event.preventDefault();
+        showMenu(url, event.clientX, event.clientY);
+      });
       item.href = boardUrl(url);
       label(item, url);
       item.addEventListener('click', (event) => {
@@ -104,16 +121,23 @@ export function createTabs(registered, requested, change, register) {
         dragged = url;
         event.dataTransfer.effectAllowed = 'move';
       });
-      item.addEventListener('dragend', () => { dragged = null; });
-      item.addEventListener('dragover', (event) => {
-        if (dragged) event.preventDefault();
+      item.addEventListener('dragend', () => {
+        dragged = null;
+        nav.querySelector('[data-drop]')?.removeAttribute('data-drop');
       });
-      item.addEventListener('drop', (event) => {
+      group.addEventListener('dragover', (event) => {
+        if (!dragged || dragged === url) return;
+        event.preventDefault();
+        group.dataset.drop = open.indexOf(dragged) < open.indexOf(url) ? 'after' : 'before';
+      });
+      group.addEventListener('dragleave', (event) => {
+        if (!group.contains(event.relatedTarget)) delete group.dataset.drop;
+      });
+      group.addEventListener('drop', (event) => {
         event.preventDefault();
         if (dragged) move(dragged, open.indexOf(url));
-        dragged = null;
       });
-      nav.append(item);
+      nav.append(group);
     }
     nav.hidden = false;
     if (focus) tab(focus)?.focus({ preventScroll: true });
@@ -122,7 +146,7 @@ export function createTabs(registered, requested, change, register) {
   }
 
   function reveal(url) {
-    const item = tab(url);
+    const item = tab(url)?.parentElement;
     if (!item) return;
     const { left, right } = item.getBoundingClientRect();
     const bounds = nav.getBoundingClientRect();
@@ -176,15 +200,89 @@ export function createTabs(registered, requested, change, register) {
     paint(editing);
   };
 
+  function focusTab(url) {
+    tab(url).focus({ preventScroll: true });
+    reveal(url);
+  }
+
+  function dismissMenu(restoreFocus = false) {
+    if (menu.hidden) return;
+    menu.hidden = true;
+    if (restoreFocus) focusTab(menuTarget);
+    menuTarget = null;
+  }
+
+  function showMenu(url, x, y) {
+    menuTarget = url;
+    menu.setAttribute('aria-label', title(url));
+    menu.replaceChildren();
+    function action(text, run, disabled = false) {
+      const control = button(menu, text, () => {
+        dismissMenu(true);
+        run();
+      });
+      control.setAttribute('role', 'menuitem');
+      control.tabIndex = -1;
+      control.disabled = disabled;
+    }
+    const index = open.indexOf(url);
+    action('Rename', () => edit(url));
+    action('Move left', () => move(url, index - 1), index === 0);
+    action('Move right', () => move(url, index + 1), index === open.length - 1);
+    action('Close', () => close(url));
+    menu.hidden = false;
+    menu.style.left = Math.max(0, Math.min(x, document.documentElement.clientWidth - menu.offsetWidth)) + 'px';
+    menu.style.top = Math.max(0, Math.min(y, innerHeight - menu.offsetHeight)) + 'px';
+    menu.firstElementChild.focus();
+  }
+
+  // Keep Escape available even after a click on a disabled item or menu padding.
+  menu.addEventListener('mousedown', (event) => event.preventDefault());
+  menu.addEventListener('keydown', (event) => {
+    const items = [...menu.querySelectorAll(':enabled')];
+    const index = items.indexOf(event.target);
+    event.stopPropagation();
+    if (event.key === 'Tab') return dismissMenu(true);
+    if (event.key === 'Escape') dismissMenu(true);
+    else if (event.key === 'Home') items[0].focus();
+    else if (event.key === 'End') items.at(-1).focus();
+    else if (event.key === 'ArrowDown') items[(index + 1) % items.length].focus();
+    else if (event.key === 'ArrowUp') items.at(index - 1).focus();
+    else return;
+    event.preventDefault();
+  });
+  document.addEventListener('focusin', (event) => {
+    if (!menu.contains(event.target)) dismissMenu();
+  });
+  document.addEventListener('click', (event) => {
+    if (!menu.contains(event.target)) dismissMenu(true);
+  });
+  window.addEventListener('resize', () => dismissMenu(true));
+  touchLayout.addEventListener('change', () => {
+    dismissMenu(true);
+    for (const remove of nav.querySelectorAll('button')) {
+      if (document.activeElement === remove) remove.previousElementSibling.focus();
+      remove.hidden = touchLayout.matches;
+    }
+    if (manager.open) {
+      manage();
+      if (!touchLayout.matches) get('close-tabs').focus();
+    }
+    revealCurrent();
+  });
+
   nav.addEventListener('keydown', (event) => {
     const url = event.target.dataset.board;
     if (!url || event.altKey || event.ctrlKey || event.metaKey) return;
     const index = open.indexOf(url);
     const direction = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
-    if (direction && event.shiftKey) move(url, index + direction);
-    else if (direction) tab(open[(index + direction + open.length) % open.length]).focus();
-    else if (event.key === 'Home') nav.firstElementChild.focus();
-    else if (event.key === 'End') nav.lastElementChild.focus();
+    if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+      const { left, bottom } = event.target.getBoundingClientRect();
+      showMenu(url, left, bottom);
+    } else if (direction && event.shiftKey) move(url, index + direction);
+    else if (direction) focusTab(open[(index + direction + open.length) % open.length]);
+    else if (event.key === 'Home') focusTab(open[0]);
+    else if (event.key === 'End') focusTab(open.at(-1));
     else if (event.key === ' ') activate(url);
     else if (event.key === 'Delete') close(url);
     else if (event.key === 'F2') edit(url);
@@ -192,7 +290,8 @@ export function createTabs(registered, requested, change, register) {
     event.preventDefault();
   });
   function revealCurrent() {
-    reveal(nav.contains(document.activeElement) ? document.activeElement.dataset.board : active);
+    const focused = document.activeElement.closest('.roadmap-tab');
+    reveal(focused?.firstElementChild.dataset.board ?? menuTarget ?? active);
   }
   new ResizeObserver(revealCurrent).observe(nav);
 
@@ -217,6 +316,7 @@ export function createTabs(registered, requested, change, register) {
       const row = document.createElement('div');
       list.append(row);
       label(button(row, '', () => activate(url)), url);
+      if (!touchLayout.matches) continue;
       const more = button(row, '•••', () => manage(focus === url ? null : url));
       more.setAttribute('aria-label', 'Manage ' + title(url));
       more.setAttribute('aria-expanded', String(focus === url));
