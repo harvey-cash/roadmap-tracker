@@ -209,9 +209,14 @@ merge API. It supports direct merges into the repository's default branch.
 
 On a board with merging enabled, sign in with GitHub and open the issue
 details. Each linked pull request that passes the live readiness check has its
-own **Merge PR** action. Review the exact pull request, target branch, head
-SHA, and merge method in the confirmation dialog. After confirmation, the
-server rechecks readiness and the browser requests a fresh board snapshot.
+own **Merge PR** action. Review the linked pull request, repository, target
+branch and head SHA before choosing **Confirm merge**. The server rechecks
+readiness and the browser requests a fresh board snapshot.
+
+In **Settings → Pull requests**, choose **Merge commit** (the shared default
+on new and existing installations), **Squash and merge** or **Rebase and
+merge**. If the repository disallows the saved method, confirmation stays
+disabled until you save a supported method and reopen the dialog.
 
 **Clean up after merge** starts unchecked on new installations. Change the
 shared default in **Settings → Pull requests** or change the checkbox for
@@ -242,7 +247,7 @@ A same-origin `POST /pull-request-merges` request uses `application/json` and
 the operator's session cookie. Send the registered roadmap issue URL, the
 selected native sub-issue URL, the exact closing PR URL, and the expected
 PR head SHA from the board snapshot. Optionally include the expected target
-branch as `base` and choose a `mergeMethod`:
+branch as `base` and the expected `mergeMethod`:
 
 ```json
 {
@@ -255,8 +260,9 @@ branch as `base` and choose a `mergeMethod`:
 }
 ```
 
-Choose `merge`, `squash`, or `rebase`. If omitted, the server selects the
-first method enabled for the repository in that order. GitHub applies
+The server uses the shared merge method (`merge`, `squash`, or `rebase`).
+If supplied, `mergeMethod` must match that setting. The server rejects a
+mismatch or a disabled method before attempting a merge. GitHub applies
 additional branch restrictions to the selected method. A rejection or
 uncertain response does not trigger a new write with a different method.
 

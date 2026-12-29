@@ -1,7 +1,18 @@
 export const maxIssuesPerWave = { initial: 5, min: 1, max: 10, issueScope: 'roadmap' };
 
+export const mergeMethods = new Map([
+  ['merge', 'Merge commit'],
+  ['squash', 'Squash and merge'],
+  ['rebase', 'Rebase and merge'],
+]);
+
+export function unavailableMethod(method) {
+  return mergeMethods.get(method) + ' is unavailable here. Change the merge method in Settings → Pull requests.';
+}
+
 export const definitions = new Map([
   ['maxIssuesPerWave', maxIssuesPerWave],
+  ['mergeMethod', { initial: 'merge', choices: mergeMethods }],
   ['cleanupAfterMerge', { initial: false }],
 ]);
 
@@ -19,6 +30,7 @@ export function isCodexDefaults(value) {
 }
 
 export function isSettingValue(definition, value) {
+  if (definition.choices) return definition.choices.has(value);
   if (typeof definition.initial === 'boolean') return typeof value === 'boolean';
   return Number.isInteger(value) && value >= definition.min && value <= definition.max;
 }
