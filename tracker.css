@@ -322,11 +322,13 @@ h1 { margin: 2px 0 0; color: var(--text); font-size: clamp(18px, 4vw, 22px); lin
 .action.destructive:enabled:hover { background: var(--failure); color: var(--bg); }
 .action:focus-visible { outline: 3px solid var(--text); outline-offset: 2px; }
 
-/* Promote launch only for ready issues. Keep GitHub navigation secondary
-   when the sheet already offers a verified merge or a confirmation. */
+/* In the expanded sheet an open form takes priority over a verified
+   merge. The compact sheet hides those forms on issues with a PR. */
 .action.primary:enabled,
 .ready-to-start .launch-start:enabled,
-.launch:not(.full) .inspect-run:enabled,
+.launch:not(.full):not(:has(form:not([hidden]))) .inspect-run:enabled,
+#info:not(.expanded) [data-merge-pull]:enabled,
+#info.expanded:not(:has(form:not([hidden]))) [data-merge-pull]:enabled,
 #info:not(.expanded):not(:has(.pr:not(.full) [data-merge-pull])) .sheet-actions > .action,
 #info.expanded:not(:has([data-merge-pull], form:not([hidden]))) .sheet-actions > .action,
 .tracker-dialog button[type='submit']:enabled {

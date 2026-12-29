@@ -189,7 +189,7 @@ export function createMergeActions(refresh, requestSettings, checkAuth) {
         continue;
       }
       const label = new URL(pullRequest).pathname.slice(1).replace('/pull/', ' PR #');
-      const button = action(element('button', row, '', 'Merge PR'), 'merge', 'primary');
+      const button = action(element('button', row, '', 'Merge PR'), 'merge');
       button.type = 'button';
       button.dataset.mergePull = identity;
       button.setAttribute('aria-label', 'Merge PR · ' + label);

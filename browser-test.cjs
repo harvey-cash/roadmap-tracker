@@ -1143,7 +1143,9 @@ test('workflow actions highlight the next step on desktop and mobile', async (t)
       await route.fulfill({ status: 403, json: { code: 'unauthorized', error: 'Access expired.' } });
     });
     await page.route('**/codex-runs?*', (route) => route.fulfill({ json: { available: true } }));
-    await page.route('**/codex-issue-settings?*', (route) => route.fulfill({ json: { effective: {} } }));
+    await page.route('**/codex-issue-settings?*', (route) => route.fulfill({
+      json: { effective: {}, trackerDefault: {}, override: {} },
+    }));
     await page.goto('http://localhost:' + server.address().port);
     const button = (name) => page.getByRole('button', { name, exact: true });
     const primary = async (control) => {
@@ -1165,6 +1167,14 @@ test('workflow actions highlight the next step on desktop and mobile', async (t)
     await page.locator('#detail-toggle').click();
     await expect(start).toHaveCSS('background-color', 'rgb(28, 29, 35)');
     await expect(page.getByRole('link', { name: 'Review PR on GitHub' })).toHaveCSS('background-color', 'rgb(28, 29, 35)');
+    for (const [open, submit] of [[start, 'Confirm start'], [button('Issue settings'), 'Save overrides']]) {
+      await open.click();
+      await primary(button(submit));
+      await expect(merge).toHaveCSS('background-color', 'rgb(28, 29, 35)');
+      await expect(merge).toBeEnabled();
+      await button('Cancel').click();
+      await primary(merge);
+    }
     await merge.hover();
     await expect(merge).not.toHaveCSS('filter', 'none');
     await merge.press('Enter');
