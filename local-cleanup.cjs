@@ -27,18 +27,15 @@ async function removeWorktree({ worktree, branch }, head, { git, root }) {
   if (await git(worktree, ['--no-replace-objects', 'rev-list', '-1', tip, '--not', head]))
     return result('Skipped because local commits are outside the merged head history.', true);
 
-  // Git removal alone can discard ignored files. Also decline indexes with
-  // skip-worktree or assume-unchanged entries that could hide local edits.
-  const files = await git(worktree, ['ls-files', '-v', '-z']);
-  if (files.split('\0').some((file) => file && !file.startsWith('H ')) ||
-      await git(worktree, ['-c', 'core.fsmonitor=false', 'status', '--porcelain', '--ignored',
-        '--untracked-files=all', '--ignore-submodules=none']))
-    return result('Skipped because local changes or untracked files may be present.', true);
+  // Default status excludes ignored build output and collapses untracked directories.
+  const dirty = await git(worktree, ['-c', 'core.fsmonitor=false', 'status', '--porcelain',
+    '--untracked-files=normal', '--ignore-submodules=none']);
 
   if (await git(worktree, ['symbolic-ref', 'HEAD']) !== 'refs/heads/' + branch ||
       await git(worktree, ['rev-parse', '--verify', 'HEAD']) !== tip) return unmanaged;
-  await git(checkout, ['worktree', 'remove', '--', worktree]);
-  return result('Removed.');
+  const options = dirty ? ['--force'] : [];
+  await git(checkout, ['worktree', 'remove', ...options, '--', worktree]);
+  return result(dirty ? 'Removed. Warning: local changes or untracked files were discarded.' : 'Removed.');
 }
 
 async function checkChat(run, { runs, connect }, completed) {

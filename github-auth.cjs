@@ -1,6 +1,8 @@
 const { createHash, randomBytes } = require('node:crypto');
 const { parseRepositoryUrl } = require('./roadmaps.cjs');
 
+const { openSessions } = require('./github-sessions.cjs');
+
 const github = 'https://github.com';
 const api = 'https://api.github.com';
 const paths = Object.freeze({
@@ -12,7 +14,7 @@ const paths = Object.freeze({
 const flowCookie = '__Host-tracker-github-flow';
 const sessionCookie = '__Host-tracker-github-session';
 const flowLifetime = 300;
-const sessionLifetime = 28800;
+const sessionLifetime = 48 * 60 * 60;
 const maxEntries = 64;
 
 function repositoryName(value) {
@@ -75,12 +77,17 @@ function json(res, status, body) {
   res.end(JSON.stringify(body));
 }
 
-function createGitHubAuth(config, { fetch: request = fetch, now = Date.now } = {}) {
+function createGitHubAuth(config, { fetch: request = fetch, now = Date.now, sessionDir } = {}) {
   const { origin, clientId, clientSecret, operators } = config;
   const host = new URL(origin).host;
   const redirectUri = origin + paths.callback;
   const flows = new Map();
-  const sessions = new Map();
+  const { sessions, save } = openSessions(sessionDir, config);
+  const refreshing = new Map();
+
+  function revoke(id) {
+    if (sessions.delete(id)) save();
+  }
 
   function sameOrigin(req) {
     return req.headers.host === host && req.headers.origin === origin &&
@@ -88,11 +95,14 @@ function createGitHubAuth(config, { fetch: request = fetch, now = Date.now } = {
   }
 
   function prune() {
+    const size = sessions.size;
     const current = now();
     for (const entries of [flows, sessions])
       for (const [id, entry] of entries)
         if (entry.expiresAt <= current) entries.delete(id);
+    if (sessions.size !== size) save();
   }
+  prune();
 
   function set(entries, id, entry) {
     if (entries.size >= maxEntries) entries.delete(entries.keys().next().value);
@@ -130,6 +140,45 @@ function createGitHubAuth(config, { fetch: request = fetch, now = Date.now } = {
     }
   }
 
+  function credentials(result, deadline = Infinity) {
+    if (typeof result?.access_token !== 'string' || !/^ghu_[A-Za-z0-9_]+$/.test(result.access_token) ||
+        result.token_type !== 'bearer' || !positiveId(result.expires_in))
+      throw Error('Expected an expiring GitHub App user access token');
+    const start = now();
+    const tokenExpiresAt = start + result.expires_in * 1000;
+    const refreshToken = typeof result.refresh_token === 'string' &&
+      /^ghr_[A-Za-z0-9_]+$/.test(result.refresh_token) && positiveId(result.refresh_token_expires_in)
+      ? result.refresh_token : undefined;
+    const expiresAt = Math.min(deadline, start + sessionLifetime * 1000,
+      refreshToken ? start + result.refresh_token_expires_in * 1000 : tokenExpiresAt);
+    return { token: result.access_token, tokenExpiresAt, refreshToken, expiresAt };
+  }
+
+  async function rotate(id, session) {
+    const result = await githubJson(github + '/login/oauth/access_token', {
+      method: 'POST',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_id: clientId, client_secret: clientSecret,
+        grant_type: 'refresh_token', refresh_token: session.refreshToken,
+      }),
+      signal: AbortSignal.timeout(8000),
+    });
+    if (sessions.get(id) !== session || session.expiresAt <= now()) return;
+    if (result?.error === 'bad_refresh_token') return revoke(id);
+    Object.assign(session, credentials(result, session.expiresAt));
+    save();
+  }
+
+  // GitHub rotates both tokens together. Parallel previews and status
+  // requests must share the same exchange for a given browser session.
+  function ensureToken(id, session) {
+    if (!session.refreshToken || session.tokenExpiresAt > now() + 60000) return;
+    if (!refreshing.has(id))
+      refreshing.set(id, rotate(id, session).finally(() => refreshing.delete(id)));
+    return refreshing.get(id);
+  }
+
   async function permission(req, repository) {
     prune();
     const sessionId = cookieValue(req, sessionCookie);
@@ -138,7 +187,12 @@ function createGitHubAuth(config, { fetch: request = fetch, now = Date.now } = {
     let allowed = false;
     let unavailable = false;
     if (operators.get(repository)?.has(session.id)) {
+      let token;
       try {
+        await ensureToken(sessionId, session);
+        if (sessions.get(sessionId) !== session || session.expiresAt <= now())
+          return { session: null, allowed: false, unavailable: false };
+        token = session.token;
         const [owner] = repository.split('/');
         const signal = AbortSignal.timeout(8000);
         const installation = await find('/user/installations', 'installations', session.token, signal,
@@ -148,7 +202,7 @@ function createGitHubAuth(config, { fetch: request = fetch, now = Date.now } = {
           'repositories', session.token, signal, (item) => item?.full_name?.toLowerCase() === repository &&
             item.permissions?.push === true && item.archived === false));
       } catch (error) {
-        if (error.status === 401) sessions.delete(sessionId);
+        if (error.status === 401 && session.token === token) revoke(sessionId);
         else unavailable = true;
       }
     }
@@ -168,7 +222,7 @@ function createGitHubAuth(config, { fetch: request = fetch, now = Date.now } = {
   function isCurrentMergeSession(req, authorization) {
     const session = sessions.get(cookieValue(req, sessionCookie));
     return Boolean(session && session.id === authorization.userId &&
-      session.token === authorization.token && session.expiresAt > now());
+      session.token === authorization.token && session.tokenExpiresAt > now() && session.expiresAt > now());
   }
 
   async function forkAccess(req, target, authorization) {
@@ -193,7 +247,7 @@ function createGitHubAuth(config, { fetch: request = fetch, now = Date.now } = {
     } else if (path === paths.callback) {
       await callback(req, res, url);
     } else if (path === paths.signOut) {
-      sessions.delete(cookieValue(req, sessionCookie));
+      revoke(cookieValue(req, sessionCookie));
       flows.delete(cookieValue(req, flowCookie));
       res.setHeader('Set-Cookie', [cookie(sessionCookie, '', 0), cookie(flowCookie, '', 0)]);
       json(res, 200, {});
@@ -252,11 +306,8 @@ function createGitHubAuth(config, { fetch: request = fetch, now = Date.now } = {
         }),
         signal,
       });
-      const token = result?.access_token;
-      if (typeof token !== 'string' || !/^ghu_[A-Za-z0-9_]+$/.test(token) ||
-          result.token_type !== 'bearer' || !positiveId(result.expires_in))
-        throw Error('Expected an expiring GitHub App user access token');
-      const expiresAt = now() + Math.min(sessionLifetime, result.expires_in) * 1000;
+      const tokens = credentials(result);
+      const { token, expiresAt } = tokens;
       const user = await get('/user', token, signal);
       if (!operators.get(flow.roadmap.repository)?.has(user?.id) ||
           typeof user.login !== 'string' || !user.login)
@@ -268,7 +319,8 @@ function createGitHubAuth(config, { fetch: request = fetch, now = Date.now } = {
       if (seconds < 1) throw Error('GitHub user access token expired');
       const sessionId = nonce();
       sessions.delete(cookieValue(req, sessionCookie));
-      set(sessions, sessionId, { id: user.id, login: user.login, token, expiresAt });
+      set(sessions, sessionId, { id: user.id, login: user.login, ...tokens });
+      save();
       cookies.push(cookie(sessionCookie, sessionId, seconds));
     } catch {
       query.set('github-auth', 'failed');

@@ -1552,8 +1552,11 @@ test('GitHub App user OAuth binds merge authorization to the browser, approved a
   let exchange;
   let pausedExchange;
   let requests = 0;
-  const auth = createGitHubAuth(config, {
-    now: () => clock,
+  const sessionDir = await fs.mkdtemp(join(tmpdir(), 'tracker-sessions-'));
+  t.after(() => fs.rm(sessionDir, { recursive: true, force: true }));
+  let rotations = 0;
+  const options = {
+    sessionDir, now: () => clock,
     fetch: async (url, request) => {
       assert.equal(request.redirect, 'error');
       const path = new URL(url).pathname;
@@ -1562,6 +1565,14 @@ test('GitHub App user OAuth binds merge authorization to the browser, approved a
         assert.equal(url, 'https://github.com/login/oauth/access_token');
         assert.equal(request.method, 'POST');
         exchange = Object.fromEntries(request.body);
+        if (exchange.grant_type === 'refresh_token') {
+          assert.equal(exchange.refresh_token, 'ghr_fixture_' + rotations);
+          rotations++;
+          return Response.json({
+            access_token: appUserToken, expires_in: 28800, token_type: 'bearer',
+            refresh_token: 'ghr_fixture_' + rotations, refresh_token_expires_in: 15897600,
+          });
+        }
         if (pausedExchange) {
           const { entered, resume } = pausedExchange;
           pausedExchange = null;
@@ -1571,7 +1582,8 @@ test('GitHub App user OAuth binds merge authorization to the browser, approved a
         return Response.json({
           access_token: exchange.code === 'other-code' ? otherUserToken : appUserToken,
           expires_in: 120,
-          refresh_token: 'never-store-this-refresh-token',
+          refresh_token: exchange.code === 'renew' ? 'ghr_fixture_0' : undefined,
+          refresh_token_expires_in: 15897600,
           token_type: 'bearer',
         });
       }
@@ -1602,7 +1614,8 @@ test('GitHub App user OAuth binds merge authorization to the browser, approved a
         { full_name: 'example/unlisted', permissions: { push: true }, archived: false },
       ] });
     },
-  });
+  };
+  const auth = createGitHubAuth(config, options);
   const { repository } = mergeFixture();
   let writes = 0;
   let pendingVerification;
@@ -1688,7 +1701,8 @@ test('GitHub App user OAuth binds merge authorization to the browser, approved a
     assert.equal(createHash('sha256').update(exchange.code_verifier).digest('base64url'), proof);
     assert.notEqual(exchange.code_verifier, state);
     assert.equal(result.headers.get('location').includes('github-auth=failed'), code === 'other-code');
-    assert.doesNotMatch(result.headers.getSetCookie().join(' '), /ghu_|never-store|fixture-secret/);
+    assert.doesNotMatch(result.headers.getSetCookie().join(' '), /ghu_|ghr_|fixture-secret/);
+    if (code === 'renew') assert.match(result.headers.getSetCookie()[0], /Max-Age=172800/);
     const replayed = await callback(state, flow, code);
     assert.equal(getCookie(replayed, sessionName), undefined);
     return getCookie(result, sessionName);
@@ -1801,6 +1815,7 @@ test('GitHub App user OAuth binds merge authorization to the browser, approved a
   assert.equal((await pendingMerge).status, 403);
   assert.equal(writes, 1);
   assert.equal(await auth.authorizeMerge(mergeRequest, 'example/demo'), null);
+  assert.equal(await createGitHubAuth(config, options).authorizeMerge(mergeRequest, 'example/demo'), null);
 
   assert.equal(await auth.forkAccess(mergeRequest, 'fork/demo', approved), 'unavailable');
   const expired = await login();
@@ -1857,6 +1872,23 @@ test('GitHub App user OAuth binds merge authorization to the browser, approved a
 
   const outOfTime = await withCallbackInFlight(() => { clock += 301000; });
   assert.deepEqual(outOfTime.headers.getSetCookie(), []);
+
+  const renewable = await login('renew');
+  const file = join(sessionDir, 'github-sessions.enc');
+  assert.equal((await fs.stat(file)).mode & 0o777, 0o600);
+  assert.doesNotMatch(await fs.readFile(file, 'utf8'), /ghu_|ghr_|approved-user/);
+  const renewedRequest = { method: 'POST', headers: { ...mergeRequest.headers, cookie: renewable } };
+  const afterRestart = () => createGitHubAuth(config, options);
+  clock += 25 * 3600000;
+  const restarted = afterRestart();
+  const checks = await Promise.all([1, 2].map(() => restarted.authorizeMerge(renewedRequest, 'example/demo')));
+  assert.ok(checks.every((result) => result?.userId === 42));
+  assert.equal(rotations, 1);
+  clock += 9 * 3600000;
+  assert.ok(await afterRestart().authorizeMerge(renewedRequest, 'example/demo'));
+  assert.equal(rotations, 2);
+  clock += 14 * 3600000;
+  assert.equal(await afterRestart().authorizeMerge(renewedRequest, 'example/demo'), null);
 });
 
 const mergeHead = 'a'.repeat(40);

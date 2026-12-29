@@ -19,7 +19,7 @@ async function requestMerge(path, target) {
   }
 }
 
-export function createMergeActions(refresh, requestSettings) {
+export function createMergeActions(refresh, requestSettings, checkAuth) {
   const dialog = document.getElementById('merge-dialog');
   const form = document.getElementById('merge-form');
   const pullLink = document.getElementById('merge-pull');
@@ -144,18 +144,40 @@ export function createMergeActions(refresh, requestSettings) {
       const identity = pullRequest.toLowerCase();
       if (merged.has(identity)) continue;
       const target = { roadmap, issue, pullRequest, head: pull.head, base: pull.base };
-      const { ok, data } = await requestMerge(mergePath + '/preview', target);
+      const progress = element('span', row, '', 'Checking merge…');
+      const preview = () => requestMerge(mergePath + '/preview', target);
+      let { ok, data } = await preview();
+      if (!row.isConnected) return;
+      const access = data?.code === 'unauthorized' ? await checkAuth() : null;
+      // A transient authorization or GitHub read failure can clear on a second
+      // lookup. Only repeat the read-only preview, never a merge submission.
+      if (row.isConnected && !ok && (access?.authorized || access?.unavailable ||
+          data?.code === 'github_unavailable' || !data?.code)) {
+        progress.textContent = 'Retrying merge check…';
+        ({ ok, data } = await preview());
+      }
+      progress.remove();
       if (!row.isConnected) return;
       if (merged.has(identity)) continue;
-      if (!ok) {
-        if (changed.has(data?.code)) {
-          element('span', row, 'warning', data.error);
-          position();
+      if (!ok || data?.pullRequest?.toLowerCase() !== identity ||
+          data.head !== target.head || data.base !== target.base || !data.methods?.length) {
+        if (data?.code === 'disabled') continue;
+        const message = element('span', row, 'warning', data?.error || 'Could not verify merge readiness.');
+        if (data?.code === 'unauthorized') {
+          message.textContent = access?.unavailable || access?.authorized
+            ? 'Could not verify GitHub access. Try again.'
+            : 'Check GitHub sign-in and repository access in Settings.';
         }
+        const retry = element('button', row, 'close', 'Retry merge check');
+        retry.type = 'button';
+        retry.onclick = () => {
+          message.remove();
+          retry.remove();
+          addActions([{ row, pull }], roadmap, issue, element, position);
+        };
+        position();
         continue;
       }
-      if (data?.pullRequest?.toLowerCase() !== pullRequest.toLowerCase() ||
-          data.head !== target.head || data.base !== target.base || !data.methods?.length) continue;
       const label = new URL(pullRequest).pathname.slice(1).replace('/pull/', ' PR #');
       const button = element('button', row, 'close', 'Merge PR');
       button.type = 'button';

@@ -76,21 +76,16 @@ test('removes only the registered worktree and retries only the failed archive',
   assert.equal(requests.length, 4);
 });
 
-test('preserves dirty, untracked, ignored and locally committed work', async (t) => {
-  const { cleanup, worktree, git, requests } = fixture(t);
-  let previous;
+test('removes ignored build output quietly and warns when discarding local edits', async (t) => {
   for (const name of ['untracked', 'ignored', 'file']) {
-    const path = join(worktree, name);
-    writeFileSync(path, 'local edits');
-    previous = await cleanup(previous);
-    assert.match(previous.worktree.message, /local changes/);
-    assert.equal(existsSync(path), true);
-    if (name !== 'file') rmSync(path);
+    const { cleanup, worktree } = fixture(t);
+    writeFileSync(join(worktree, name), 'local edits');
+    const outcome = await cleanup();
+    assert.equal(outcome.worktree.retryable, false);
+    if (name === 'ignored') assert.equal(outcome.worktree.message, 'Removed.');
+    else assert.match(outcome.worktree.message, /Warning.*discarded/);
+    assert.equal(existsSync(worktree), false);
   }
-  git('commit', '-qam', 'Unmerged work');
-  assert.match((await cleanup(previous)).worktree.message, /local commits/);
-  assert.equal(existsSync(worktree), true);
-  assert.equal(requests.filter(([method]) => method === 'thread/archive').length, 1);
 });
 
 test('rejects mismatched run identities and ambiguous chat associations', async (t) => {
@@ -136,13 +131,15 @@ test('defers worktree removal after failed activity checks and active Desktop fo
 });
 
 test('rechecks a reopened chat before worktree retry without archiving twice', async (t) => {
-  const { cleanup, worktree, thread, requests } = fixture(t);
-  const path = join(worktree, 'untracked');
+  const { cleanup, worktree, thread, requests, git } = fixture(t);
+  const path = join(worktree, 'file');
   writeFileSync(path, 'local edits');
+  git('commit', '-qam', 'Unmerged work');
   const first = await cleanup();
+  assert.match(first.worktree.message, /local commits/);
   assert.equal(first.chat.message, 'Archived.');
   assert.equal(first.worktree.retryable, true);
-  rmSync(path);
+  git('reset', '--hard', 'HEAD^');
   thread.status.type = 'active';
   const second = await cleanup(first);
   assert.deepEqual(second.chat, first.chat);
