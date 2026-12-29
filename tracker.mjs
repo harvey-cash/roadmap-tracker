@@ -582,8 +582,8 @@ function render(snapshot, waveLimit) {
   }
 
   function showStatus(issue) {
-    const { label, reasons } = issue.presentation;
-    const text = [label, ...reasons].join(' · ');
+    const { label, reasons, actions = [] } = issue.presentation;
+    const text = [label, ...reasons, ...actions].join(' · ');
     const status = info.querySelector('.sheet-status');
     if (status.textContent !== text) {
       status.textContent = text;
@@ -602,6 +602,12 @@ function render(snapshot, waveLimit) {
       scrollTo(0, scrollY + Math.min(top - offset, bottom - limit));
   }
 
+  let updateCodex;
+  window.addEventListener('runsnapshot', ({ detail }) => {
+    const path = byId.get(selected)?.path.toLowerCase();
+    if (detail.accepted.has(path)) updateCodex?.(detail.accepted.get(path), detail.authorized);
+  }, { signal });
+
   function closeSheet() {
     const card = byId.get(selected)?.btn;
     choose(null, true);
@@ -617,6 +623,7 @@ function render(snapshot, waveLimit) {
       expanded = false;
     }
     info.hidden = !issue;
+    updateCodex = undefined;
     info.replaceChildren();
     highlight(selected ?? hovered);
     if (issue) {
@@ -670,8 +677,8 @@ function render(snapshot, waveLimit) {
       const actions = element('div', info, 'sheet-actions');
       const launch = element('div', actions, 'launch' + (waiting.length || primary || issue.reviewRequired ? ' full' : ''));
       if (!issue.closed && !issue.cancelled)
-        addCodexAction(launch, element, issueLink.href, 'https://github.com' + snapshot.path,
-          (run) => noteRun(issue.path, run), issue.presentation.run);
+        updateCodex = addCodexAction(launch, element, issueLink.href, 'https://github.com' + snapshot.path,
+          (run, read) => noteRun(issue.path, run, read), issue.presentation.run);
       if (primary) {
         link(actions, (reviewPull(issue) ? 'Review PR' : 'View PR') + ' on GitHub ↗', primary.path);
       } else if (waiting.length) {

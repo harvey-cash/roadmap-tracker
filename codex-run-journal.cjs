@@ -5,7 +5,7 @@ const { parseIssueUrl } = require('./roadmaps.cjs');
 
 const maxRecords = 32;
 const maxBytes = 256 * 1024;
-const statuses = new Set(['starting', 'running', 'unconfirmed', 'completed', 'failed', 'interrupted']);
+const statuses = new Set(['starting', 'running', 'awaiting-input', 'unconfirmed', 'completed', 'failed', 'interrupted']);
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 
 function openRunJournal(path) {

@@ -1,5 +1,7 @@
+import { beginRunRead } from './attention.mjs';
+
 const pendingStarts = new Map();
-const activeStatuses = new Set(['starting', 'running', 'unconfirmed']);
+const activeStatuses = new Set(['starting', 'running', 'awaiting-input', 'unconfirmed']);
 
 async function requestRun(endpoint, method, body) {
   const headers = {};
@@ -51,6 +53,7 @@ export function addCodexAction(details, element, issue, roadmap, reportRun, prev
   let poll;
   let revision = 0;
   let startedId;
+  let displayed;
 
   function show(text = '', run) {
     const chat = run?.chatTitle || run?.threadId;
@@ -60,8 +63,9 @@ export function addCodexAction(details, element, issue, roadmap, reportRun, prev
   }
 
   function presentRun(run) {
+    clearTimeout(poll);
     previousStatus = run?.status;
-    reportRun(run);
+    displayed = run;
     const active = activeStatuses.has(run?.status);
     start.disabled = confirm.disabled = active;
     inspectRun.hidden = !active;
@@ -73,12 +77,15 @@ export function addCodexAction(details, element, issue, roadmap, reportRun, prev
     const text = {
       starting: 'Codex is starting…',
       running: run?.id === startedId ? 'Codex started' : 'Codex is already running',
+      'awaiting-input': 'Codex is waiting for input',
       completed: 'Codex turn finished · Check the chat for the outcome',
       interrupted: 'Codex turn interrupted',
       unconfirmed: run?.error || 'Codex turn status is unconfirmed.',
       failed: run?.error || 'Codex run failed.',
     }[run?.status];
-    show(text, run);
+    const limitation = run?.status === 'running' && run.inputSupported === false
+      ? ' · Input detection unavailable. Check Desktop.' : '';
+    show(run?.stale ? 'Run status stale · Refresh the board' : (text ?? '') + limitation, run);
     if (moveFocus) {
       status.tabIndex = -1;
       status.focus({ preventScroll: true });
@@ -101,15 +108,16 @@ export function addCodexAction(details, element, issue, roadmap, reportRun, prev
       else previousStatus = result.data.status;
       if (!section.isConnected || attempt !== revision) return;
     }
+    const read = beginRunRead();
     const { status: code, data } = await requestRun(lookup, 'GET');
     if (!section.isConnected || attempt !== revision) return;
     if (code === 200) {
-      section.hidden = !data.available;
       const run = data.available ? data.run : null;
+      if (!reportRun(run, read)) return;
+      section.hidden = !data.available;
       const active = activeStatuses.has(run?.status);
       if (data.available && failure && !active && (!failure.id || failure.id !== run?.id)) {
         start.disabled = confirm.disabled = false;
-        reportRun(failure);
         show(failure.error || 'Could not start Codex.', failure);
       } else {
         presentRun(run);
@@ -118,9 +126,12 @@ export function addCodexAction(details, element, issue, roadmap, reportRun, prev
     } else if ((code >= 500 || code === 408 || code === 429) && activeStatuses.has(previousStatus)) {
       // An unavailable lookup cannot confirm a finish. Allow only a retry,
       // without reusing run identifiers or chat details from the last lookup.
+      const run = { status: 'unconfirmed' };
+      if (!reportRun(run, read)) return;
       section.hidden = false;
-      presentRun({ status: 'unconfirmed' });
+      presentRun(run);
     } else {
+      if (!reportRun(null, read)) return;
       section.hidden = true;
       presentRun(null);
     }
@@ -144,21 +155,48 @@ export function addCodexAction(details, element, issue, roadmap, reportRun, prev
     const attempt = ++revision;
     confirm.disabled = check.disabled = cancel.disabled = true;
     show('Codex is starting…');
+    const read = beginRunRead();
     const waiting = requestRun(endpoint, 'POST', JSON.stringify({ issue }));
     pendingStarts.set(issueKey, waiting);
     const { status: code, data } = await waiting;
     pendingStarts.delete(issueKey);
     if (!section.isConnected || attempt !== revision) return;
     confirm.disabled = check.disabled = cancel.disabled = false;
+    if (data.id && !reportRun(data, read)) return inspect();
     if (code === 200 || code === 202) {
       if (code === 202) startedId = data.id;
       presentRun(data);
       form.hidden = true;
       start.hidden = false;
     } else {
-      if (data.id) reportRun(data);
+      displayed = data;
       show(data.error || 'Could not start Codex.', data);
     }
   });
   inspect();
+
+  // A metadata-only snapshot can supersede even a terminal sheet lookup.
+  // Apply it locally without feeding it back into the attention store.
+  return (run, authorized) => {
+    if (!section.isConnected) return;
+    if (!authorized) {
+      revision++;
+      section.hidden = form.hidden = true;
+      start.hidden = check.disabled = cancel.disabled = false;
+      startedId = undefined;
+      presentRun(null);
+      return;
+    }
+    if (pendingStarts.has(issueKey)) return;
+    if (!run && section.hidden) {
+      // A board with no run cannot establish launch access for this issue.
+      inspect();
+      return;
+    }
+    revision++;
+    section.hidden = false;
+    if (run?.id && displayed?.id === run.id && displayed.status === run.status && !run.stale)
+      run = { ...displayed, ...run };
+    presentRun(run);
+  };
 }
