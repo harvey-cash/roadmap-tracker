@@ -5,6 +5,7 @@ const { isAbsolute, join, resolve } = require('node:path');
 const { promisify } = require('node:util');
 const { parseRepositoryUrl } = require('./roadmaps.cjs');
 const { AppServerResponseError, connectAppServer } = require('./codex-app-server.cjs');
+const { isCodexModel } = require('./settings.mjs');
 const { cleanLocalRun } = require('./local-cleanup.cjs');
 const { maxRecords, openRunJournal } = require('./codex-run-journal.cjs');
 
@@ -369,6 +370,30 @@ function openCodexLauncher(options, {
     async forIssue(url) {
       await ready;
       return publicRun(active.get(url) || [...runs.values()].findLast((run) => run.issue === url));
+    },
+    async listModels() {
+      if (!appServerConfigured) throw Error('Codex App Server is unavailable');
+      const client = await connect(appServerSocket);
+      try {
+        const models = new Map();
+        let cursor;
+        // Bound discovery even if a provider keeps returning continuation cursors.
+        for (let page = 0; page < 20; page++) {
+          const { data, nextCursor } = await client.request('model/list', { cursor, limit: 100, includeHidden: false });
+          if (!Array.isArray(data)) throw Error('Invalid Codex catalog');
+          for (const { model, displayName, hidden } of data) {
+            if (hidden || !isCodexModel(model)) continue;
+            models.set(model, { model, displayName: displayName.trim() || model });
+          }
+          if (nextCursor == null) return [...models.values()];
+          if (!nextCursor || typeof nextCursor !== 'string' || nextCursor === cursor)
+            throw Error('Invalid Codex catalog cursor');
+          cursor = nextCursor;
+        }
+        throw Error('Codex catalog exceeded page limit');
+      } finally {
+        client.close();
+      }
     },
     start,
     async cleanup(target, previous) {

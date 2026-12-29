@@ -296,10 +296,18 @@ function service({
     return launcher.start(issue, canShareRequestedRepository);
   }
 
-  async function codexSettingsResponse(req, tailscaleAuthorized) {
+  async function codexSettingsResponse(req, pathname, tailscaleAuthorized) {
     if (!launcher) return [404, { error: 'Codex launching is disabled.' }];
     if (!tailscaleAuthorized || ['cross-site', 'same-site'].includes(req.headers['sec-fetch-site']))
       return [403, { error: 'Codex settings require operator authorization.' }];
+    if (pathname === '/codex-models') {
+      if (req.method !== 'GET') return [405, { error: 'Unsupported Codex model request.' }];
+      try {
+        return [200, { models: await launcher.listModels() }];
+      } catch {
+        return [503, { error: 'Could not load Codex models.' }];
+      }
+    }
     if (req.method === 'GET') return [200, settings.getCodexDefaults()];
     if (req.method !== 'POST') return [405, { error: 'Unsupported Codex settings request.' }];
     if (req.headers.origin !== 'https://' + host)
@@ -511,8 +519,8 @@ function service({
     }
     try {
       const url = new URL(req.url, 'http://localhost');
-      if (url.pathname === '/codex-settings') {
-        const [status, body] = await codexSettingsResponse(req, tailscaleAuthorized);
+      if (url.pathname === '/codex-settings' || url.pathname === '/codex-models') {
+        const [status, body] = await codexSettingsResponse(req, url.pathname, tailscaleAuthorized);
         res.writeHead(status, { 'Content-Type': 'application/json' });
         return res.end(JSON.stringify(body));
       }

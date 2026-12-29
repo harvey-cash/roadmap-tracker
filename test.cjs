@@ -1374,7 +1374,20 @@ test('Codex launch defaults persist, require trusted Serve, and apply only to ne
   };
   const entered = Promise.withResolvers();
   const release = Promise.withResolvers();
-  const app = await appServerFixture(t, dir);
+  let catalogFails = false;
+  const app = await appServerFixture(t, dir, {
+    listModels({ params, reply, reject }) {
+      if (catalogFails) return reject();
+      if (!params.cursor) return reply({
+        data: [{ model: 'hidden', displayName: 'Hidden', hidden: true }, { model: '--bad', displayName: 'Invalid' }],
+        nextCursor: 'second',
+      });
+      return reply({
+        data: [{ id: 'fixture', model: 'example/demo-v1', displayName: 'Demo', description: 'Metadata' }],
+        nextCursor: null,
+      });
+    },
+  });
   async function startWithSettings(socketPath) {
     const server = service({
       roadmaps: [roadmapUrl(285)], host, cacheDir: dir,
@@ -1430,6 +1443,7 @@ test('Codex launch defaults persist, require trusted Serve, and apply only to ne
   assert.deepEqual(await get(), [200, inherited]);
   const fakeServe = { ...auth, Host: host };
   assert.equal((await fetch(origin + '/codex-settings', { headers: fakeServe })).status, 403);
+  assert.equal((await fetch(origin + '/codex-models', { headers: fakeServe })).status, 403);
   assert.equal((await fetch(origin + '/codex-settings', {
     method: 'POST', headers: fakeServe, body: JSON.stringify(chosen),
   })).status, 403);
@@ -1439,6 +1453,7 @@ test('Codex launch defaults persist, require trusted Serve, and apply only to ne
     { ...auth, 'Sec-Fetch-Site': 'cross-site' },
   ]) {
     assert.equal((await get({ headers }))[0], 403);
+    assert.equal((await request('/codex-models', { headers }))[0], 403);
     assert.equal((await save(chosen, headers))[0], 403);
   }
   assert.equal((await save(chosen, { ...auth, Origin: 'https://other.example' }))[0], 403);
@@ -1448,7 +1463,18 @@ test('Codex launch defaults persist, require trusted Serve, and apply only to ne
     { ...chosen, extra: null }])
     assert.equal((await save(body))[0], 400);
 
+  assert.equal((await request('/codex-models', { body: {} }))[0], 405);
+  assert.equal(app.requests.length, 0);
+  assert.deepEqual(await request('/codex-models'), [200, {
+    models: [{ model: chosen.model, displayName: 'Demo' }],
+  }]);
+  assert.deepEqual(app.requests.filter(({ method }) => method === 'model/list').map(({ params }) => params), [
+    { limit: 100, includeHidden: false }, { cursor: 'second', limit: 100, includeHidden: false },
+  ]);
   assert.deepEqual(await save(chosen), [200, chosen]);
+  catalogFails = true;
+  assert.deepEqual(await request('/codex-models'), [503, { error: 'Could not load Codex models.' }]);
+  assert.deepEqual(await get(), [200, chosen]);
   await waitForSnapshot(origin, 285, (data) => Boolean(data.roadmap));
   const starting = launch(11);
   try {

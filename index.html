@@ -113,7 +113,9 @@
           <fieldset disabled>
             <legend>Codex launcher</legend>
             <label for="codex-model">Default model</label>
-            <input id="codex-model" type="text" maxlength="128" placeholder="Inherit from Codex" spellcheck="false" />
+            <select id="codex-model" aria-describedby="codex-model-status"></select>
+            <p id="codex-model-status" role="status"></p>
+            <button type="button" class="close" id="retry-codex-models" hidden>Retry loading models</button>
             <label for="codex-reasoning-effort">Default reasoning effort</label>
             <select id="codex-reasoning-effort" aria-describedby="codex-effort-help">
               <option value="">Inherit from Codex</option>
