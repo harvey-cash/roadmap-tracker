@@ -3,7 +3,7 @@ const { chmod } = require('node:fs/promises');
 const { join } = require('node:path');
 const { WebSocketServer } = require('ws');
 
-async function appServerFixture(t, dir, { threadStarted, turnStarted } = {}) {
+async function appServerFixture(t, dir, { threadStarted, turnStarted, listModels } = {}) {
   const socketPath = join(dir, 'app-server.sock');
   const server = http.createServer();
   const web = new WebSocketServer({ server });
@@ -25,6 +25,9 @@ async function appServerFixture(t, dir, { threadStarted, turnStarted } = {}) {
       switch (method) {
         case 'initialize': return reply({});
         case 'initialized': return;
+        case 'model/list':
+          if (!listModels) return reject(-32601);
+          return listModels({ params, reply, reject });
         case 'thread/start': {
           const thread = { id: 'thread-' + ++nextThread, cwd: params.cwd, ephemeral: false, turns: [] };
           const result = { thread, cwd: params.cwd, sandbox: { type: 'dangerFullAccess' }, approvalPolicy: 'never' };

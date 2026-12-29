@@ -443,7 +443,7 @@ button[aria-busy='true']::before {
   font: inherit;
 }
 
-#codex-settings-form fieldset > :is(input, select) {
+#codex-settings-form fieldset > select {
   display: block;
   max-width: 100%;
   margin: 4px 0 8px;
@@ -451,6 +451,12 @@ button[aria-busy='true']::before {
   font: inherit;
 }
 
+#retry-codex-models {
+  display: block;
+  margin-bottom: 8px;
+}
+
+#codex-model-status:empty,
 #codex-settings-status:empty {
   display: none;
 }

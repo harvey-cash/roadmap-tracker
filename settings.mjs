@@ -7,11 +7,14 @@ export const definitions = new Map([
 
 export const codexReasoningEfforts = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'];
 
+export function isCodexModel(model) {
+  return typeof model === 'string' && /^[a-z0-9][a-z0-9._:/-]{0,127}$/i.test(model);
+}
+
 export function isCodexDefaults(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).length !== 2) return false;
   const { model, reasoningEffort } = value;
-  return (model === null || (typeof model === 'string' &&
-    /^[a-z0-9][a-z0-9._:/-]{0,127}$/i.test(model))) &&
+  return (model === null || isCodexModel(model)) &&
     (reasoningEffort === null || codexReasoningEfforts.includes(reasoningEffort));
 }
 

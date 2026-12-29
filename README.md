@@ -491,9 +491,13 @@ review and merge regardless of which run produced them.
 ### Set the Codex model and reasoning effort
 
 An authorized Tailscale operator can open **Settings → Codex launcher** to
-set installation-wide defaults for future dashboard launches. Leave the model
-blank or select **Inherit from Codex** for reasoning effort to omit that
-override. **Reset Codex defaults** omits both overrides. Select an effort
+set installation-wide defaults for future dashboard launches. The model list
+comes from the same Codex App Server and account used for launches. If the
+list is unavailable or a saved model is missing, retry loading the list.
+The tracker keeps the saved model until you change or reset it.
+
+Select **Inherit from Codex** for either setting to omit that override.
+**Reset Codex defaults** omits both overrides. Select an effort
 supported by the chosen model. Settings are saved on the tracker and leave the
 service account's Codex configuration and existing runs intact.
 

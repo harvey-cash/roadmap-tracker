@@ -1106,11 +1106,14 @@ const codexSettingsForm = document.getElementById('codex-settings-form');
 const codexSettingsFields = codexSettingsForm.querySelector('fieldset');
 const codexSettingsStatus = document.getElementById('codex-settings-status');
 const codexModel = document.getElementById('codex-model');
+const codexModelStatus = document.getElementById('codex-model-status');
+const retryCodexModels = document.getElementById('retry-codex-models');
 const codexEffort = document.getElementById('codex-reasoning-effort');
 const cleanupDefault = document.getElementById('cleanup-default');
 const sharedFields = settingsDialog.querySelectorAll('fieldset:not(#codex-settings-form fieldset)');
 let loadedSettings;
 let loadedCodexSettings;
+let modelCatalog;
 let settingsBusy = false;
 
 for (const effort of codexReasoningEfforts)
@@ -1155,9 +1158,55 @@ async function requestCodexSettings(defaults) {
   return data;
 }
 
+function showCodexModels(selected) {
+  const { models, loading, error } = modelCatalog;
+  const saved = loadedCodexSettings.model;
+  const missing = saved && !models.some(({ model }) => model === saved);
+  codexModel.replaceChildren(new Option('Inherit from Codex', ''));
+  if (missing) codexModel.add(new Option(saved + ' (saved)', saved));
+  for (const { model, displayName } of models)
+    codexModel.add(new Option(displayName, model));
+  if (selected && selected !== saved && !models.some(({ model }) => model === selected))
+    codexModel.add(new Option(selected + ' (not listed)', selected));
+  codexModel.value = selected;
+  codexModel.disabled = loading;
+  codexModelStatus.textContent = loading ? 'Loading Codex models…' :
+    error || (missing ? 'The saved model is no longer listed.' : '');
+  retryCodexModels.hidden = loading || !codexModelStatus.textContent;
+}
+
+async function loadCodexModels(selected) {
+  const catalog = modelCatalog = { models: [], loading: true };
+  showCodexModels(selected);
+  try {
+    const response = await fetch('/codex-models', { signal: AbortSignal.timeout(10000) });
+    if (!response.ok) throw Error();
+    const { models } = await response.json();
+    if (!models.length) catalog.error = 'Codex returned no available models.';
+    catalog.models = models;
+  } catch {
+    catalog.error = 'Could not load Codex models.';
+  }
+  // The operator can close and reopen Settings while discovery is in flight.
+  if (catalog !== modelCatalog) return;
+  catalog.loading = false;
+  showCodexModels(codexModel.value);
+}
+
+retryCodexModels.addEventListener('click', () => loadCodexModels(codexModel.value));
+
 function showCodexSettings(defaults) {
   loadedCodexSettings = defaults;
-  codexModel.value = defaults?.model ?? '';
+  if (!defaults) {
+    modelCatalog = null;
+    codexModel.replaceChildren();
+    codexModelStatus.textContent = '';
+    retryCodexModels.hidden = true;
+  } else if (modelCatalog) {
+    showCodexModels(defaults.model ?? '');
+  } else {
+    loadCodexModels(defaults.model ?? '');
+  }
   codexEffort.value = defaults?.reasoningEffort ?? '';
   codexSettingsForm.hidden = !defaults;
 }
@@ -1270,7 +1319,7 @@ clearOverride.addEventListener('click', () => saveSettings('roadmap', null));
 codexSettingsForm.addEventListener('submit', (event) => {
   event.preventDefault();
   saveCodexSettings({
-    model: codexModel.value.trim() || null,
+    model: codexModel.value || null,
     reasoningEffort: codexEffort.value || null,
   });
 });

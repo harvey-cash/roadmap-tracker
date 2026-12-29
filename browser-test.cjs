@@ -762,6 +762,16 @@ test('Codex settings let an operator save, reload, and reset independent default
   t.after(() => browser.close());
   const page = await browser.newPage();
   let defaults = { model: null, reasoningEffort: 'high' };
+  const demo = { model: 'demo-model', displayName: 'Demo Model' };
+  const gate = Promise.withResolvers();
+  let models = [demo];
+  let requests = 0;
+  await page.route('**/codex-models', async (route) => {
+    requests++;
+    await gate.promise;
+    if (!models) return route.fulfill({ status: 503, json: {} });
+    return route.fulfill({ json: { models } });
+  });
   let allowed = true;
   await page.route('**/codex-settings', async (route) => {
     if (!allowed) return route.fulfill({ status: 403, json: { error: 'Not authorized' } });
@@ -776,10 +786,14 @@ test('Codex settings let an operator save, reload, and reset independent default
   const saved = dialog.getByText('Codex defaults saved.');
 
   await open();
+  await expect(dialog.getByText('Loading Codex models…')).toBeVisible();
+  await expect(model).toBeDisabled();
+  gate.resolve();
   await expect(model).toBeEnabled();
+  await expect(model.locator('option')).toHaveText(['Inherit from Codex', demo.displayName]);
   await expect(model).toHaveValue('');
   await expect(effort).toHaveValue('high');
-  await model.fill('demo-model');
+  await model.selectOption({ label: demo.displayName });
   await effort.selectOption('');
   await dialog.getByRole('button', { name: 'Save Codex defaults' }).click();
   await expect(saved).toBeVisible();
@@ -787,18 +801,55 @@ test('Codex settings let an operator save, reload, and reset independent default
 
   await page.reload();
   await open();
+  await expect(model).toBeEnabled();
   await expect(model).toHaveValue('demo-model');
   await expect(effort).toHaveValue('');
+
+  models = null;
+  await dialog.getByRole('button', { name: 'Close' }).click();
+  await open();
+  const retry = dialog.getByRole('button', { name: 'Retry loading models' });
+  await expect(dialog.getByText('Could not load Codex models.')).toBeVisible();
+  await expect(model).toHaveValue('demo-model');
+  await effort.selectOption('medium');
+  await dialog.getByRole('button', { name: 'Save Codex defaults' }).click();
+  await expect(saved).toBeVisible();
+  assert.deepEqual(defaults, { model: 'demo-model', reasoningEffort: 'medium' });
+
+  models = [];
+  await retry.click();
+  await expect(dialog.getByText('Codex returned no available models.')).toBeVisible();
+  await expect(model).toHaveValue('demo-model');
+  models = [{ model: 'other', displayName: 'Another model' }];
+  await retry.click();
+  await expect(dialog.getByText('The saved model is no longer listed.')).toBeVisible();
+  await expect(model).toHaveValue('demo-model');
+  await effort.selectOption('low');
+  await dialog.getByRole('button', { name: 'Save Codex defaults' }).click();
+  await expect(effort).toBeEnabled();
+  assert.deepEqual(defaults, { model: 'demo-model', reasoningEffort: 'low' });
+
+  await model.selectOption('');
+  models = [demo];
+  await retry.click();
+  await expect(model.locator('option')).toHaveText(['Inherit from Codex', demo.displayName]);
+  await expect(model).toHaveValue('');
+  await expect(retry).toBeHidden();
+  await dialog.getByRole('button', { name: 'Save Codex defaults' }).click();
+  await expect(model).toBeEnabled();
+  assert.deepEqual(defaults, { model: null, reasoningEffort: 'low' });
   await dialog.getByRole('button', { name: 'Reset Codex defaults' }).click();
   await expect(model).toHaveValue('');
   await expect(saved).toBeVisible();
   assert.deepEqual(defaults, { model: null, reasoningEffort: null });
 
   await dialog.getByRole('button', { name: 'Close' }).click();
+  const authorizedRequests = requests;
   allowed = false;
   await open();
   await expect(dialog.getByLabel('Default maximum issues per wave')).toBeEnabled();
   await expect(model).toBeHidden();
+  assert.equal(requests, authorizedRequests);
 });
 
 test('given settings, when the wave limit changes, then scheduled and held cards follow the effective value', async (t) => {
