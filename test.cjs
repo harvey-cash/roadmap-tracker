@@ -2548,7 +2548,7 @@ test('roadmap plan retries reconcile uncertain creation and partially linked cha
   let deny = true;
   let saved;
   const publish = (plan) => publishPlan({
-    roadmap, plan, user: { token: 'fixture', userId: 33 }, current: () => true,
+    roadmap, plan, user: { token: 'fixture', userId: 33 }, current: () => signedIn || !saved,
     save: async () => { saved = structuredClone(plan); },
     request: async (url, options) => {
       const path = new URL(url).pathname;
@@ -2573,7 +2573,12 @@ test('roadmap plan retries reconcile uncertain creation and partially linked cha
     },
   });
   const first = { id: 'fixture', drafts: [{ title: 'New', body: 'Work', blockedBy: ['#2'] }] };
-  assert.match(await publish(first), /unconfirmed/);
+  let signedIn = false;
+  assert.match(await publish(first), /sign-in expired/);
+  assert.equal(saved.drafts[0].creating, undefined);
+  assert.equal(items.length, 0);
+  signedIn = true;
+  assert.match(await publish(saved), /unconfirmed/);
   assert.match(await publish(saved), /unconfirmed/);
   hidden = false;
   assert.match(await publish(saved), /Issues read and write/);

@@ -88,6 +88,7 @@ async function appServerFixture(t, dir, { threadStarted, turnStarted, listModels
 
   return {
     socketPath, requests, turns,
+    forgetThread(id) { threads.delete(id); },
     finish(index, status = 'completed') {
       const { thread, turn } = turns[index];
       turn.status = status;

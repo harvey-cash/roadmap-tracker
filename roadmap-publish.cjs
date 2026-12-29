@@ -8,7 +8,11 @@ async function publishPlan({ roadmap, plan, request, user, save, current }) {
   const uncertain = 'A previous issue creation is unconfirmed. Check GitHub before retrying or abandoning this plan.';
 
   async function api(path, body) {
-    if (!current()) throw new PublicationError('GitHub sign-in expired.');
+    if (!current() || signal.aborted) {
+      const error = new PublicationError(signal.aborted ? 'Publication timed out.' : 'GitHub sign-in expired.');
+      error.rejected = true; // No request was dispatched.
+      throw error;
+    }
     const response = await request(endpoint + path, {
       method: body ? 'POST' : 'GET', redirect: 'error', signal,
       headers: {
@@ -57,7 +61,10 @@ async function publishPlan({ roadmap, plan, request, user, save, current }) {
       try {
         issue = await api('', { title: draft.title, body: draft.body + '\n\n' + marker });
       } catch (error) {
-        if (error.rejected) delete draft.creating;
+        if (error.rejected) {
+          delete draft.creating;
+          await save();
+        }
         throw error;
       }
     }

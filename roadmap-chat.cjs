@@ -63,12 +63,14 @@ async function planningThread(client, cwd, chat, model) {
     ].join(' '),
   };
   const result = chat.threadId
-    ? await client.request('thread/resume', { ...params, threadId: chat.threadId, excludeTurns: true })
+    ? await client.request('thread/resume', { ...params, threadId: chat.threadId, excludeTurns: true }).catch(() => null)
     : await client.request('thread/start', { ...params, serviceName: 'roadmap-tracker', ephemeral: false });
+  if (!result && chat.threadId) return false;
   if (result.sandbox?.type !== 'readOnly' || result.sandbox.networkAccess !== false ||
       result.approvalPolicy !== 'never' || result.cwd !== cwd || result.thread?.ephemeral !== false ||
       !result.thread.id || (chat.threadId && chat.threadId !== result.thread.id)) throw Error();
   chat.threadId = result.thread.id;
+  return true;
 }
 
 async function prompt(client, cwd, workflow, message, roadmap, board, chat) {
@@ -183,6 +185,13 @@ function openRoadmapChat({ cacheDir, connect, getSettings, auth, request = fetch
       }
       if (action && (chat.pending || chat.plan?.drafts.some((draft) => draft.creating || draft.number)))
         return [409, { error: 'Finish the active turn or pending publication first.' }];
+      if (action?.fresh === true && chat.threadId) {
+        delete chat.threadId;
+        delete chat.error;
+        chat.messages = [...chat.messages.slice(-39), { reply: 'Your next message starts a new conversation.' }];
+        await save();
+        return state();
+      }
       if (!action && !chat.pending) return state();
       if (action && (!validText(action.message, 4000) ||
           !['manage-roadmap', 'build-a-plan'].includes(action.workflow)))
@@ -200,7 +209,7 @@ function openRoadmapChat({ cacheDir, connect, getSettings, auth, request = fetch
       const { cwd } = connection;
       const { model, reasoningEffort } = getSettings();
       const input = await prompt(client, cwd, action.workflow, action.message, roadmap, board, chat);
-      await planningThread(client, cwd, chat, model);
+      if (!await planningThread(client, cwd, chat, model)) return state({ resumeFailed: true });
       const existing = board.issues.filter((issue) =>
         issue.path.toLowerCase() === '/' + roadmap.repository + '/issues/' + issue.number
       ).map((issue) => '#' + issue.number);

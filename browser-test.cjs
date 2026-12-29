@@ -2183,6 +2183,8 @@ test('roadmap chat survives tab switches and a lost turn response and publishes 
   await expect(panel).toContainText('Sign in with an authorized GitHub account');
   assert.equal(writes, 0);
   signedIn = true;
+  await panel.getByRole('button', { name: 'Reconnect' }).click();
+  await expect(page.locator('#chat-progress')).toHaveText('');
   const previousReads = reads;
   interrupt = true;
   await publish.click();
@@ -2194,6 +2196,19 @@ test('roadmap chat survives tab switches and a lost turn response and publishes 
   assert.equal(creations, 2);
   assert.deepEqual(blockers, [121]);
   await expect.poll(() => reads).toBeGreaterThan(previousReads);
+
+  app.forgetThread(app.turns[1].thread.id);
+  await input.fill('Another export');
+  await input.press('Enter');
+  await panel.getByRole('button', { name: 'Start fresh' }).click();
+  await expect(panel).toContainText('Your next message starts a new conversation');
+  await expect(input).toHaveValue('Another export');
+  assert.equal(app.turns.length, 2);
+  await input.press('Enter');
+  await expect(panel.getByText('Which format?', { exact: true })).toHaveCount(2);
+  assert.equal(app.turns.length, 3);
+  assert.notEqual(app.turns[2].thread.id, app.turns[1].thread.id);
+  assert.equal(creations, 2);
   await page.keyboard.press('Escape');
   await expect(page.locator('[data-issue="22"]')).toBeVisible();
 });

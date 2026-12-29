@@ -81,6 +81,10 @@ export function createRoadmapChat(refresh) {
       button(plan, 'Set aside', () => request({ abandon: true }));
     }
     if (state.error) add(progress, 'p', state.error, 'warning');
+    if (state.resumeFailed) {
+      add(progress, 'p', 'Could not resume this conversation. Try sending again or start fresh.', 'warning');
+      button(progress, 'Start fresh', () => request({ fresh: true }));
+    }
     if (state.pending) {
       add(progress, 'p', state.stalled ? 'Still waiting for Codex.' : 'Codex is planning…');
       if (state.stalled) {
@@ -127,7 +131,7 @@ export function createRoadmapChat(refresh) {
       if (sent && data.version > sent.version && input.value.trim() === sent.message &&
           data.messages.some((entry) => entry.message === sent.message)) input.value = '';
       submitted.delete(target);
-      const changed = state?.version !== data.version || state?.stalled || data.stalled;
+      const changed = !state?.pending || state.version !== data.version || state?.stalled || data.stalled;
       state = data;
       if (changed) draw();
       if (state.pending && !state.stalled) timer = setTimeout(() => request(), 1800);
