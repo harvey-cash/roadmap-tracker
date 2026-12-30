@@ -25,12 +25,10 @@ async function appServerFixture(t, dir, { threadStarted, turnStarted, turnInterr
       switch (method) {
         case 'initialize': return reply({});
         case 'initialized': return;
-        case 'config/read': return reply({ config: { mcp_servers: { example: {} } } });
-        case 'skills/list': return reply({ data: [{ cwd: params.cwds[0], skills: [] }] });
         case 'thread/resume': {
           const thread = threads.get(params.threadId);
           if (!thread) return reject();
-          return reply({ thread, cwd: thread.cwd, sandbox: { type: 'readOnly', networkAccess: false }, approvalPolicy: 'never' });
+          return reply({ thread, cwd: thread.cwd, sandbox: { type: 'dangerFullAccess' }, approvalPolicy: 'never' });
         }
         case 'model/list':
           if (!listModels) return reject(-32601);
@@ -49,7 +47,7 @@ async function appServerFixture(t, dir, { threadStarted, turnStarted, turnInterr
           const thread = threads.get(params.threadId);
           const turn = {
             id: 'turn-' + ++nextTurn, status: 'inProgress',
-            items: [{ id: 'message-' + nextTurn, type: 'userMessage', clientId: params.clientUserMessageId }],
+            items: [{ id: 'message-' + nextTurn, type: 'userMessage', content: params.input, clientId: params.clientUserMessageId }],
           };
           function accept() {
             thread.turns.push(turn);

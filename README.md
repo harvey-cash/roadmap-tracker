@@ -356,34 +356,24 @@ project's guidance and checks. It delegates implementation, independent
 review, and verification, opens or updates a draft PR, and leaves merge to
 the human.
 
-## Plan with Codex
+## Chat with Codex
 
-Select **Codex** next to **Refresh** on a configured board. Choose **Manage
-roadmap** or **Build a plan**, send an idea, and answer questions or request
-revisions. Enter sends a message and Shift+Enter adds a line. Escape collapses
-the panel. Each authorized Tailscale operator has a separate conversation per
-repository and parent issue. The tracker keeps the thread identifier, recent
-messages and any pending proposal in owner-only files under the cache's
-`planning` directory. The App Server stores the persistent thread.
+Select **Codex** next to **Refresh** on a configured board. The tracker
+prefixes the first message with the roadmap issue URL and a direct link to
+its dashboard. Follow-up messages go to Codex unchanged. Mention a skill by
+name as you would in Codex. Enter sends, Shift+Enter adds a line and Escape
+collapses the panel.
 
-Configure the launcher and private App Server as described below. The planner
-uses read-only, network-disabled turns with structured replies. It provides
-board titles, issue references and dependencies as context. If the selected
-skill is missing, the panel identifies the built-in guide it uses instead.
+Chat runs directly in the configured repository checkout with **full
+filesystem and network access and no approval prompts**. Changes affect that
+checkout. Keep it up to date so Codex can discover its current skills. Chat
+uses the tracker model and reasoning settings, including any override for
+the roadmap parent. Commands use the credentials available to Codex.
 
-Review each proposed title, description and blocker before selecting
-**Approve & publish to GitHub**. This separate action requires the existing
-GitHub operator sign-in and **Issues: Read and write** on the repository's
-GitHub App installation. Grant and approve the updated installation permissions
-if necessary. This workflow creates up to eight new issues per plan in the
-parent repository, attaches them as native sub-issues and links dependencies
-to earlier proposals or existing children in that repository.
-
-If a write fails, inspect the issue links and retry publication to reconcile
-completed steps. A hidden marker on each new issue lets the tracker recover
-a missing creation response. If it cannot confirm the outcome, check GitHub
-before setting aside the plan. Setting aside preserves any issues already
-created. Reconnecting checks an interrupted turn without resending it.
+Each allowlisted Tailscale operator gets a persistent App Server thread per
+roadmap. The tracker stores its ID under `chat` in the cache and reads the
+latest 20 turns from Codex. Reconnect checks the thread without resending.
+Upgrading starts a new conversation and leaves previous planning data intact.
 
 ## Start an Orchestrate run from the server
 

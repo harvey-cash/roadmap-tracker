@@ -153,8 +153,8 @@ function service({
     lookupIssue, cacheDir, ...codexRuntime, getLaunchSettings: (url) => settings.getCodexSettings(url).effective,
   });
   const chat = launcher && openRoadmapChat({
-    cacheDir, connect: launcher.planningClient, auth: githubAuth, request: githubMergeFetch,
-    getSettings: settings.getCodexDefaults,
+    cacheDir, host, connect: launcher.chatClient,
+    getSettings: (url) => settings.getCodexSettings(url).effective,
   });
   const tailscale = codex && createTailscaleIngress(codex.tailscale ?? {}, host, handleRequest);
   const registryFile = join(cacheDir, 'roadmaps.json');
@@ -326,26 +326,16 @@ function service({
     if (!roadmap || !launcher.supports(roadmap.repository))
       return [404, { error: 'Configure Codex for this roadmap repository to use chat.' }];
     let action;
-    const state = states.get(roadmap.url);
     if (req.method === 'POST') {
       if (!sameOrigin(req) || req.headers.origin !== 'https://' + host)
         return [403, { error: 'Use the tracker origin for roadmap chat.' }];
       if (req.headers['content-type'] !== 'application/json') return [415, { error: 'Send JSON.' }];
       const [status, data] = await readJson(req, 24576);
-      if (status !== 200 || !Number.isSafeInteger(data?.version))
+      if (status !== 200 || typeof data?.version !== 'string')
         return [400, { error: 'Invalid chat action.' }];
-      if (!state?.snapshot) return [409, { error: 'Refresh this roadmap before continuing.' }];
       action = data;
     } else if (req.method !== 'GET') return [405, { error: 'Unsupported chat request.' }];
-    const response = await chat({
-      req, operator: req.headers['tailscale-user-login'], roadmap, action,
-      board: action && JSON.parse(state.snapshot.body),
-    });
-    if (action?.approve && state) {
-      state.next = 0;
-      if (state.pending) state.refreshAgain = true;
-    }
-    return response;
+    return chat({ operator: req.headers['tailscale-user-login'], roadmap, action });
   }
 
   async function codexSettingsResponse(req, { pathname, searchParams }, tailscaleAuthorized) {

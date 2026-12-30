@@ -2485,39 +2485,24 @@ test('dense boards wrap, preserve paths and navigate history behind the issue sh
   await expect(card(14)).toBeFocused();
 });
 
-test('roadmap chat survives tab switches and a lost turn response and publishes only after approval', async (t) => {
+test('roadmap chat survives tab switches and a lost turn response with direct Codex messages', async (t) => {
   const dir = await fs.mkdtemp(join(await fs.realpath(tmpdir()), 'roadmap-chat-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
   const { host, socketPath, operator, setLogin } = await codexBrowserIngress(t, dir);
   const repo = 'https://github.com/example/demo/issues/';
   const roadmaps = [repo + '1', repo + '2'];
-  const drafts = [
-    { title: 'Export data', body: 'Implement CSV.', blockedBy: [] },
-    { title: 'Download', body: 'Offer a link.', blockedBy: ['P1'] },
-  ];
   const app = await appServerFixture(t, dir, {
-    threadStarted(result) {
-      result.sandbox = { type: 'readOnly', networkAccess: false };
-    },
     turnStarted({ accept, thread, turn, socket }) {
       const first = thread.turns.length === 0;
-      const response = first ? { reply: 'Which format?', issues: [] } : { reply: 'Review these', issues: drafts };
-      turn.items.push({ type: 'agentMessage', text: JSON.stringify(response) });
+      turn.items.push({ type: 'agentMessage', text: first ? 'Which format?' : 'Exported CSV.' });
       turn.status = 'completed';
-      if (first) {
+      if (first && thread.id === 'thread-1') {
         accept();
         socket.terminate();
         return false;
       }
     },
   });
-  const item = (number) => ({ id: number + 100, number, html_url: repo + number });
-  const children = [];
-  const blockers = [];
-  let creations = 0;
-  let writes = 0;
-  let signedIn = false;
-  let reads = 0;
   const server = service({
     host, roadmaps, cacheDir: dir,
     codex: {
@@ -2526,28 +2511,7 @@ test('roadmap chat survives tab switches and a lost turn response and publishes 
     },
     codexRuntime: { git: async (cwd, args) => args[0] === 'remote' ? 'git@github.com:example/demo.git' : cwd },
     read: async ({ number, path }) => {
-      reads++;
-      return { number, path, title: 'Board ' + number, issues: children.map((child) => makeIssue(child.number)), external: [] };
-    },
-    githubAuth: {
-      handle: () => false,
-      authorizeMerge: async () => signedIn && { token: 'fixture', userId: 1 },
-      isCurrentMergeSession: () => true,
-    },
-    githubMergeFetch: async (url, options) => {
-      const path = new URL(url).pathname;
-      if (options.method === 'POST') {
-        writes++;
-        const body = JSON.parse(options.body);
-        if (path.endsWith('/issues')) return Response.json(item(20 + ++creations));
-        if (path.endsWith('/1/sub_issues')) children.push(item(body.sub_issue_id - 100));
-        else if (path.endsWith('/22/dependencies/blocked_by')) blockers.push(body.issue_id);
-        else throw Error('Unexpected write');
-        return Response.json({});
-      }
-      if (path.endsWith('/issues/1')) return Response.json(item(1));
-      if (path.endsWith('/sub_issues')) return Response.json(children);
-      return Response.json(blockers.map((id) => ({ id })));
+      return { number, path, title: 'Board ' + number, issues: [], external: [] };
     },
   });
   await server.listenTailscale();
@@ -2570,7 +2534,7 @@ test('roadmap chat survives tab switches and a lost turn response and publishes 
   const input = page.locator('#chat-input');
   await toggle.click();
   await expect(panel).toContainText('example/demo #1');
-  await page.locator('#chat-workflow').selectOption('build-a-plan');
+  await expect(panel.locator('select')).toHaveCount(0);
   let interrupt = true;
   await page.route('**/roadmap-chat?*', async (route) => {
     if (interrupt && route.request().method() === 'POST') {
@@ -2581,16 +2545,24 @@ test('roadmap chat survives tab switches and a lost turn response and publishes 
     await route.continue();
   });
   await input.fill('Export the list');
+  await expect(page.locator('#chat-send')).toBeEnabled();
   await input.press('Enter');
   await panel.getByRole('button', { name: 'Reconnect' }).click();
   await expect(input).toHaveValue('');
   await expect(panel).toContainText('Which format?');
-  await expect(panel).toContainText('built-in planning guide');
   assert.equal(app.turns.length, 1);
-  assert.deepEqual(app.turns[0].params.sandboxPolicy, { type: 'readOnly', networkAccess: false });
+  const { params } = app.turns[0];
+  const prefix = `The current roadmap issue is ${roadmaps[0]}.The roadmap-tracker dashboard URL is https://${host}/?roadmap=${encodeURIComponent(roadmaps[0])}\n\n---\n\n`;
+  assert.deepEqual(params.input, [{ type: 'text', text: prefix + 'Export the list' }]);
+  await expect(panel.locator('.chat-user p')).toHaveText('Export the list');
+  assert.deepEqual(params.sandboxPolicy, { type: 'dangerFullAccess' });
+  assert.equal(params.approvalPolicy, 'never');
+  assert.equal(params.outputSchema, undefined);
   const start = app.requests.find((request) => request.method === 'thread/start');
-  assert.equal(start.params.config.mcp_servers.example.enabled, false);
-  assert.equal(start.params.config.features.apps, false);
+  assert.equal(start.params.cwd, dir);
+  assert.equal(start.params.sandbox, 'danger-full-access');
+  assert.equal(start.params.config, undefined);
+  assert.equal(start.params.developerInstructions, undefined);
   await page.locator('#roadmaps a').nth(1).click();
   await expect(panel).toContainText('example/demo #2');
   await expect(panel).not.toContainText('Which format?');
@@ -2602,43 +2574,23 @@ test('roadmap chat survives tab switches and a lost turn response and publishes 
   await page.setViewportSize({ width: 375, height: 720 });
   await toggle.click();
   await expect(panel).toContainText('Which format?');
-  await page.locator('#chat-workflow').selectOption('manage-roadmap');
   await input.fill('CSV');
   await input.press('Enter');
-  await expect(panel).toContainText('Blocked by P1');
+  await expect(panel).toContainText('Exported CSV.');
   assert.equal(app.turns[0].thread.id, app.turns[1].thread.id);
   assert.equal(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth), true);
-  const publish = panel.getByRole('button', { name: 'Approve & publish to GitHub' });
-  await publish.click();
-  await expect(panel).toContainText('Sign in with an authorized GitHub account');
-  assert.equal(writes, 0);
-  signedIn = true;
-  await panel.getByRole('button', { name: 'Reconnect' }).click();
-  await expect(page.locator('#chat-progress')).toHaveText('');
-  const previousReads = reads;
-  interrupt = true;
-  await publish.click();
-  await panel.getByRole('button', { name: 'Reconnect' }).waitFor();
-  await expect(publish).toBeDisabled();
-  await panel.getByRole('button', { name: 'Reconnect' }).click();
-  await expect(panel).toContainText('Published to GitHub');
-  await expect(panel.getByRole('link', { name: '#21' })).toHaveAttribute('href', repo + '21');
-  assert.equal(creations, 2);
-  assert.deepEqual(blockers, [121]);
-  await expect.poll(() => reads).toBeGreaterThan(previousReads);
-
   app.forgetThread(app.turns[1].thread.id);
   await input.fill('Another export');
   await input.press('Enter');
   await panel.getByRole('button', { name: 'Start fresh' }).click();
-  await expect(panel).toContainText('Your next message starts a new conversation');
+  await expect(page.locator('#chat-send')).toBeEnabled();
   await expect(input).toHaveValue('Another export');
   assert.equal(app.turns.length, 2);
   await input.press('Enter');
-  await expect(panel.getByText('Which format?', { exact: true })).toHaveCount(2);
+  await expect(panel).toContainText('Which format?');
   assert.equal(app.turns.length, 3);
+  assert.equal(app.turns[2].params.input[0].text, prefix + 'Another export');
   assert.notEqual(app.turns[2].thread.id, app.turns[1].thread.id);
-  assert.equal(creations, 2);
   await page.keyboard.press('Escape');
-  await expect(page.locator('[data-issue="22"]')).toBeVisible();
+  await expect(panel).toBeHidden();
 });

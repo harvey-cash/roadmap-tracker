@@ -202,19 +202,15 @@
     <dialog id="planner" aria-labelledby="chat-title">
       <header>
         <div>
-          <h2 id="chat-title">Roadmap chat</h2>
+          <h2 id="chat-title">Codex chat</h2>
           <span id="chat-target"></span>
         </div>
         <button id="chat-collapse" aria-label="Collapse roadmap chat">×</button>
       </header>
-      <div id="chat-history" role="log" aria-label="Planning conversation" tabindex="0"></div>
+      <div id="chat-history" role="log" aria-label="Codex conversation" tabindex="0"></div>
       <section id="chat-progress" role="status"></section>
       <form id="chat-form">
-        <select id="chat-workflow" aria-label="Planning workflow">
-          <option value="manage-roadmap">Manage roadmap</option>
-          <option value="build-a-plan">Build a plan</option>
-        </select>
-        <textarea id="chat-input" placeholder="What should we plan?" aria-label="Message Codex" maxlength="4000" rows="3" required></textarea>
+        <textarea id="chat-input" placeholder="Message Codex" aria-label="Message Codex" rows="3" required></textarea>
         <button type="submit" id="chat-send" aria-label="Send message">
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10l6-6 6 6m-6-6v12"/></svg>
         </button>
