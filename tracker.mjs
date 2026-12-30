@@ -784,7 +784,7 @@ const refreshButton = document.getElementById('refresh');
 const freshness = document.getElementById('freshness');
 const feed = snapshots(showSnapshot, (...args) => tabs.setBadge(...args));
 
-const planning = createRoadmapChat(() => feed.refresh(true));
+const chat = createRoadmapChat();
 
 function boardEndpoint(path) {
   const endpoint = new URL(path, location.href);
@@ -797,7 +797,7 @@ function update(target) {
 }
 
 function showSnapshot(entry) {
-  planning.select(roadmap, entry.chatAvailable);
+  chat.select(roadmap, entry.chatAvailable);
   const saved = stale(entry);
   sync.textContent = [
     entry.warning,
@@ -819,7 +819,7 @@ function switchBoard(url, open, startup) {
   if (roadmap !== url || !url) {
     save();
     roadmap = url;
-    planning.select(url);
+    chat.select(url);
     storageKey = url && 'roadmap-tracker:context:v1:' + url;
     snapshot = null;
     content.replaceChildren();

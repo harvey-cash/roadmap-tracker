@@ -457,8 +457,8 @@ function openCodexLauncher(options, {
       }
       return summaries;
     },
-    async planningClient(repository) {
-      if (!appServerConfigured || !checkouts.has(repository)) throw Error('Planning unavailable');
+    async chatClient(repository) {
+      if (!appServerConfigured || !checkouts.has(repository)) throw Error('Chat unavailable');
       const cwd = await checkoutRoot(checkouts.get(repository).checkout, repository, git);
       return { cwd, client: await connect(appServerSocket) };
     },
