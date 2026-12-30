@@ -2599,7 +2599,7 @@ test('chat resumes native turns with current settings and keeps operators separa
   const context = { operator: 'owner', roadmap: parseIssueUrl('https://github.com/example/demo/issues/1') };
   const settings = { model: 'example-model', reasoningEffort: 'medium' };
   const chat = () => openRoadmapChat({
-    cacheDir, connect: async () => ({ cwd: cacheDir, client: await connectAppServer(app.socketPath) }),
+    cacheDir, host: 'tracker.example', connect: async () => ({ cwd: cacheDir, client: await connectAppServer(app.socketPath) }),
     getSettings(url) {
       assert.equal(url, context.roadmap.url);
       return settings;
@@ -2609,7 +2609,9 @@ test('chat resumes native turns with current settings and keeps operators separa
   const action = { version: '', message };
   const [, started] = await chat()({ ...context, action });
   assert.equal(started.pending, true);
-  assert.deepEqual(app.turns[0].params.input, [{ type: 'text', text: message }]);
+  const prefix = 'The current roadmap issue is https://github.com/example/demo/issues/1.' +
+    'The roadmap-tracker dashboard URL is https://tracker.example/?roadmap=https%3A%2F%2Fgithub.com%2Fexample%2Fdemo%2Fissues%2F1\n\n---\n\n';
+  assert.deepEqual(app.turns[0].params.input, [{ type: 'text', text: prefix + message }]);
   assert.equal(app.turns[0].params.model, settings.model);
   assert.equal(app.turns[0].params.effort, settings.reasoningEffort);
   assert.equal((await chat()({ ...context, action: { message, version: started.version } }))[0], 409);
@@ -2623,6 +2625,7 @@ test('chat resumes native turns with current settings and keeps operators separa
   settings.reasoningEffort = 'high';
   await chat()({ ...context, action: { version: resumed.version, message: 'Continue' } });
   assert.equal(app.turns.length, 2);
+  assert.deepEqual(app.turns[1].params.input, [{ type: 'text', text: 'Continue' }]);
   assert.equal(app.turns[1].params.model, settings.model);
   assert.equal(app.turns[1].params.effort, settings.reasoningEffort);
   assert.equal(app.turns[1].thread.id, app.turns[0].thread.id);

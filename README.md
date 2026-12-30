@@ -358,10 +358,11 @@ the human.
 
 ## Chat with Codex
 
-Select **Codex** next to **Refresh** on a configured board. Enter sends your
-message as written, Shift+Enter adds a line and Escape collapses the panel.
-Mention a skill by name as you would in Codex. Include any issue links you
-want Codex to use.
+Select **Codex** next to **Refresh** on a configured board. The tracker
+prefixes the first message with the roadmap issue URL and a direct link to
+its dashboard. Follow-up messages go to Codex unchanged. Mention a skill by
+name as you would in Codex. Enter sends, Shift+Enter adds a line and Escape
+collapses the panel.
 
 Chat runs directly in the configured repository checkout with **full
 filesystem and network access and no approval prompts**. Changes affect that

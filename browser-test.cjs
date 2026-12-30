@@ -2552,7 +2552,9 @@ test('roadmap chat survives tab switches and a lost turn response with direct Co
   await expect(panel).toContainText('Which format?');
   assert.equal(app.turns.length, 1);
   const { params } = app.turns[0];
-  assert.deepEqual(params.input, [{ type: 'text', text: 'Export the list' }]);
+  const prefix = `The current roadmap issue is ${roadmaps[0]}.The roadmap-tracker dashboard URL is https://${host}/?roadmap=${encodeURIComponent(roadmaps[0])}\n\n---\n\n`;
+  assert.deepEqual(params.input, [{ type: 'text', text: prefix + 'Export the list' }]);
+  await expect(panel.locator('.chat-user p')).toHaveText('Export the list');
   assert.deepEqual(params.sandboxPolicy, { type: 'dangerFullAccess' });
   assert.equal(params.approvalPolicy, 'never');
   assert.equal(params.outputSchema, undefined);
@@ -2587,6 +2589,7 @@ test('roadmap chat survives tab switches and a lost turn response with direct Co
   await input.press('Enter');
   await expect(panel).toContainText('Which format?');
   assert.equal(app.turns.length, 3);
+  assert.equal(app.turns[2].params.input[0].text, prefix + 'Another export');
   assert.notEqual(app.turns[2].thread.id, app.turns[1].thread.id);
   await page.keyboard.press('Escape');
   await expect(panel).toBeHidden();

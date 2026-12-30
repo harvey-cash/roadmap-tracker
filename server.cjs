@@ -153,7 +153,7 @@ function service({
     lookupIssue, cacheDir, ...codexRuntime, getLaunchSettings: (url) => settings.getCodexSettings(url).effective,
   });
   const chat = launcher && openRoadmapChat({
-    cacheDir, connect: launcher.chatClient,
+    cacheDir, host, connect: launcher.chatClient,
     getSettings: (url) => settings.getCodexSettings(url).effective,
   });
   const tailscale = codex && createTailscaleIngress(codex.tailscale ?? {}, host, handleRequest);
