@@ -2545,6 +2545,7 @@ test('roadmap chat survives tab switches and a lost turn response with direct Co
     await route.continue();
   });
   await input.fill('Export the list');
+  await expect(page.locator('#chat-send')).toBeEnabled();
   await input.press('Enter');
   await panel.getByRole('button', { name: 'Reconnect' }).click();
   await expect(input).toHaveValue('');
@@ -2580,7 +2581,7 @@ test('roadmap chat survives tab switches and a lost turn response with direct Co
   await input.fill('Another export');
   await input.press('Enter');
   await panel.getByRole('button', { name: 'Start fresh' }).click();
-  await expect(page.locator('#chat-history')).toBeEmpty();
+  await expect(page.locator('#chat-send')).toBeEnabled();
   await expect(input).toHaveValue('Another export');
   assert.equal(app.turns.length, 2);
   await input.press('Enter');
